@@ -182,7 +182,7 @@ export function ZurvanPage() {
             </Badge>
           </div>
           {(connections ?? []).length === 0 ? (
-            <div className="py-8 text-center text-xs text-[#6E6E6E]">{t("No active proxy sessions reported by Zurvan Core.")}</div>
+            <div className="py-8 text-center text-xs text-[#6E6E6E]">{t("No active proxy sessions reported by thehole.")}</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[640px] text-start text-xs">

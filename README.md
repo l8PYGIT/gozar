@@ -2,36 +2,34 @@
 
 Public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) for [thehole](https://github.com/l8PYGIT/thehole), modified 2026-12-23 under AGPL-3.0. The panel manages access and usage. Sales, payment processing, invoicing and bot logic belong to a separate service.
 
-## Build the paired sources
+## Release candidate
 
-Build [thehole at 87fea94](https://github.com/l8PYGIT/thehole/commit/87fea940cc3e6d0edd9eeb81bf3dd8f60ad256d6) first. Use the same controller and edge agent revision. The binaries keep their original names for existing service files. This fork has no binary release. The upstream installation commands below download upstream builds.
+[Download v0.2.0-rc.1](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0-rc.1) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use matching panel, agent and core versions. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed mode supports VLESS without REALITY. This candidate is pending endurance and field testing.
 
-```sh
+## Build and verify
+
+```bash
+export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web run build
 cargo build --workspace --locked --release
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+bash packaging/package-release.sh
 ```
 
-Set `DIDVAN_ZURVAN_BIN` to the absolute path of the paired `zurvan` binary. Provide a private `DIDVAN_MASTER_KEY` and a dedicated `DIDVAN_ZURVAN_TOKEN` through the service environment. Keep the core management listener on loopback. Back up the database, vault key and config before migrating. Migration 0010 creates usage watermarks and a revocation queue. Use a single controller writer. Once inbounds are managed, the controller regenerates the local configuration from the database on start and restart. Keep manual edits in the panel.
+The [paired test](https://github.com/l8PYGIT/gozar/blob/v0.2.0-rc.1/tests/lifecycle.py) uses sibling checkouts, Python Requests, iproute2 and Linux user and network namespaces. Run in the Gozar checkout after building both projects. The test only uses loopback. Set `GOZAR_SOAK_SECONDS=259200` for endurance testing and optionally `GOZAR_SOAK_EDGE=1` for the agent path.
 
-## Integration contract
-
-- Provision via `POST /api/v1/users` with an eligible enabled inbound. Creation requires a responding core and an acknowledged live update. A duplicate username returns 409. A failed core call returns 502. Read back the desired state before retrying an ambiguous write. A pending removal can already be committed in SQLite when the core is unreachable.
-- Use `traffic_limit_bytes` or the legacy integer `traffic_limit_gb` in GiB. Zero means unlimited. Use `expire_at` in RFC 3339 or `expire_days`. Send `clear_expiry: true` alone for expiry on a user update. Link rotation does not rotate a VLESS UUID.
-- The panel and edge agent use the authenticated core endpoints `/api/v1/reconcile` and `/api/v1/stats/snapshot`. Agents post cumulative counters to `/api/v1/agent/traffic/snapshot`. The old delta route is deliberately retired. Each core runtime has its own UUID. Watermarks, user totals, inbound totals and node totals commit in one SQLite transaction. Reports can be repeated or arrive out of order.
-- Use a unique registered node name per agent. Give each agent its own local API URL and secret. The fleet still shares a configuration. Remote removal depends on the next successful sync. A disconnected node can retain access. Core counters are in memory and uncollected usage can be lost on exit. Polling allows quota overshoot. Validate these limits before metered billing.
-
-## Verification
-
-Run `cargo test --workspace --locked` and `cargo clippy --workspace --all-targets -- -D warnings`. For the isolated Linux test, build both debug binaries, install Python Requests and use sibling checkouts. The test starts its own panel, agent, two core processes and a loopback echo service. It requires user and network namespaces.
-
-```sh
-cargo build --workspace --locked
-unshare --user --map-root-user --net sh -c 'ip link set lo up && python3 tests/lifecycle.py target/debug ../thehole/target/debug/zurvan'
+```bash
+unshare --user --map-root-user --net bash -c 'ip link set lo up && python3 -u tests/lifecycle.py target/release ../thehole/target/release/zurvan'
 ```
 
 ## Upstream documentation
 
+The following archive describes the original project. Its installation commands, version badges, protocol support and download links apply to upstream.
+
+<details>
+<summary>Original project README</summary>
 
 <p align="center">
   <img src="logo.png" width="168" alt="Didvan logo">
@@ -224,3 +222,5 @@ Didvan is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)
 
 - Built and maintained by [ZethRise](https://github.com/ZethRise).
 - Engineered natively for **[Zurvan Core](https://github.com/ZethRise/Zurvan)**.
+
+</details>

@@ -180,6 +180,9 @@ pub async fn create_subscription(
         State(state.clone()),
         auth,
         Json(didvan_shared::CreateUserRequest {
+            node_ids: Vec::new(),
+            operation_id: None,
+            lifetime_seconds: None,
             username: req.username,
             email: req.email,
             traffic_limit_gb: Some(req.traffic_limit_gb),
@@ -226,32 +229,39 @@ pub async fn delete_subscription(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn build_fleet_share_uris(
-    host: &str,
-    nodes: &[didvan_shared::NodeRecord],
-    sub: &SubscriptionProfile,
-    inbounds: &[didvan_shared::InboundRecord],
-    bindings: &[didvan_shared::UserInboundBinding],
-) -> Vec<ShareUriItem> {
-    let mut uris = build_share_uris(host, None, sub, inbounds, bindings);
-    for node in nodes {
-        if node.is_local || node.status != "online" || is_non_public_host(&node.address) {
-            continue;
-        }
-        let mut node_uris = build_share_uris(&node.address, Some(&node.address), sub, inbounds, bindings);
-        let prefix = node.country_code.as_deref().map_or_else(
-            || node.name.clone(),
-            |cc| format!("{} · {}", cc.to_uppercase(), node.name),
-        );
-        for item in &mut node_uris {
-            item.tag = format!("{prefix} / {}", item.tag);
-            if let Some((base, frag)) = item.uri.rsplit_once('#') {
-                item.uri = format!("{base}#{prefix}%20-%20{frag}");
+async fn visible_inbounds(
+    state: &AppState,
+    id: Uuid,
+) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
+    let all = state.db.list_inbounds().await?;
+    let assigned = state.db.user_nodes(id).await?;
+    let mut visible = Vec::new();
+    let mut count = 0;
+    for node in state
+        .db
+        .list_nodes()
+        .await?
+        .into_iter()
+        .filter(|n| assigned.contains(&n.id))
+    {
+        if node.is_local {
+            visible.extend(all.iter().cloned());
+            count += 1;
+        } else if node.status == "online" && !is_non_public_host(&node.address) {
+            let ids = state.db.edge_inbounds(node.id).await?;
+            for ib in all.iter().filter(|i| ids.contains(&i.id)) {
+                let mut remote = ib.clone();
+                remote.tag = format!("{} · {}", node.name, ib.tag);
+                "custom".clone_into(&mut remote.share_address_strategy);
+                remote.share_host_override = Some(node.address.clone());
+                visible.push(remote);
+            }
+            if !ids.is_empty() {
+                count += 1;
             }
         }
-        uris.extend(node_uris);
     }
-    uris
+    Ok((visible, count))
 }
 
 pub async fn subscription_uris(
@@ -286,12 +296,13 @@ pub async fn subscription_uris(
             "subscription belongs to another owner".into(),
         ));
     }
-    let inbounds = state.db.list_inbounds().await?;
+    let (inbounds, _) = visible_inbounds(&state, sub.id).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
-    Ok(Json(build_fleet_share_uris(&host, &nodes, &sub, &inbounds, &bindings)))
+    Ok(Json(build_share_uris(
+        &host, None, &sub, &inbounds, &bindings,
+    )))
 }
 
 pub async fn public_portal_data(
@@ -312,9 +323,8 @@ pub async fn public_portal_data(
     {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let inbounds = state.db.list_inbounds().await?;
+    let (inbounds, online_nodes) = visible_inbounds(&state, sub.id).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
     let scheme = panel_scheme(&headers);
@@ -322,7 +332,7 @@ pub async fn public_portal_data(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| host.clone(), ToOwned::to_owned);
-    let uris = build_fleet_share_uris(&host, &nodes, &sub, &inbounds, &bindings);
+    let uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);
     let reset_strategy = state
         .db
         .get_user_by_id(sub.id)
@@ -330,12 +340,6 @@ pub async fn public_portal_data(
         .ok()
         .flatten()
         .map_or_else(|| "none".to_owned(), |u| u.reset_strategy);
-    let online_remote = nodes
-        .iter()
-        .filter(|n| !n.is_local && n.status == "online" && !is_non_public_host(&n.address))
-        .count();
-    let online_nodes = u32::try_from(online_remote.saturating_add(1)).unwrap_or(u32::MAX);
-
     Ok(Json(PublicSubPortalData {
         username: sub.username,
         status: sub.status,
@@ -372,9 +376,8 @@ pub async fn public_sub_endpoint(
     {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let inbounds = state.db.list_inbounds().await?;
+    let (inbounds, _) = visible_inbounds(&state, sub.id).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
 
@@ -398,7 +401,7 @@ pub async fn public_sub_endpoint(
 
     let (content_type, body) = if format == "base64" || format == "raw" {
         use base64::Engine;
-        let all_uris = build_fleet_share_uris(&host, &nodes, &sub, &inbounds, &bindings);
+        let all_uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);
         let raw = all_uris
             .into_iter()
             .map(|u| u.uri)
@@ -413,10 +416,15 @@ pub async fn public_sub_endpoint(
             )
         }
     } else {
-        let online = nodes
-            .iter()
-            .filter(|n| !n.is_local && n.status == "online" && !is_non_public_host(&n.address));
-        render_subscription(format, &host, None, &sub, &inbounds, online, &bindings)
+        render_subscription(
+            format,
+            &host,
+            None,
+            &sub,
+            &inbounds,
+            std::iter::empty(),
+            &bindings,
+        )
     };
     let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
     let userinfo = format!(

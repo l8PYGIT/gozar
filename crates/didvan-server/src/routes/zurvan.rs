@@ -63,10 +63,16 @@ async fn wait_until_ready(state: &AppState) -> Result<(), ApiError> {
     for _ in 0..30 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if state.zurvan.api.snapshot().await.is_ok() {
+            if crate::sync::managed() {
+                crate::sync::apply_local(state).await?;
+            }
             return Ok(());
         }
     }
     state.zurvan.api.snapshot().await?;
+    if crate::sync::managed() {
+        crate::sync::apply_local(state).await?;
+    }
     Ok(())
 }
 

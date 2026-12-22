@@ -240,7 +240,7 @@ export function AuthPage({
         ? await api.login(username, password, totpCode)
         : await api.setup(username, password);
       setCsrfToken(res.csrf_token);
-      toast.success(initialized ? t("Signed in to Didvan") : t("SuperAdmin created"));
+      toast.success(initialized ? t("Signed in to Gozar") : t("SuperAdmin created"));
       onAuthenticated(res.admin);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("Authentication failed");
@@ -269,10 +269,10 @@ export function AuthPage({
       >
         <img
           src={`${getBasePath()}/logo.png`}
-          alt="Didvan"
+          alt="Gozar"
           className="h-9 w-9 object-contain"
         />
-        <span className="text-base font-semibold tracking-tight text-[#FDFDFD]">Didvan</span>
+        <span className="text-base font-semibold tracking-tight text-[#FDFDFD]">Gozar</span>
       </motion.div>
 
       <motion.div

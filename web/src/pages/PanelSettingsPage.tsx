@@ -254,7 +254,7 @@ export function PanelSettingsPage() {
           <div className="flex items-center justify-between rounded-lg bg-[#161616] px-4 py-3">
             <div>
               <div className="text-xs font-medium text-[#FDFDFD]">{t("Enable Panel HTTPS")}</div>
-              <div className="text-[11px] text-[#6E6E6E]">{t("Serve Didvan over TLS using the configured certificate")}</div>
+              <div className="text-[11px] text-[#6E6E6E]">{t("Serve Gozar over TLS using the configured certificate")}</div>
             </div>
             <Switch checked={httpsEnabled} onCheckedChange={setHttpsEnabled} />
           </div>

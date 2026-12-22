@@ -42,6 +42,9 @@ pub async fn create_api_key(
     if req.name.trim().is_empty() {
         return Err(ApiError::BadRequest("API key name is required".to_owned()));
     }
+    if req.name.starts_with("edge:") && req.scope != "read_only" {
+        return Err(ApiError::BadRequest("edge keys must use read_only".into()));
+    }
     if !matches!(req.scope.as_str(), "read_only" | "provisioning" | "full_admin") {
         return Err(ApiError::BadRequest("invalid API key scope".to_owned()));
     }

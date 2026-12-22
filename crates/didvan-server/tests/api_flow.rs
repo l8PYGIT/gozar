@@ -428,7 +428,7 @@ async fn phases_15_to_24_users_fleet_route_trace_firewall_and_metrics() {
         )
         .await
         .unwrap_or_else(|_| unreachable!());
-    assert_eq!(hb_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(hb_resp.status(), StatusCode::FORBIDDEN);
 
     let trace_resp = app
         .clone()

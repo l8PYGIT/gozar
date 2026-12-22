@@ -46,14 +46,27 @@ impl Database {
         let mut disabled = Vec::new();
         let mut total = (0_u64, 0_u64);
         for item in &snapshot.users {
+            let resolved = if snapshot.durable {
+                let (account, epoch) = item
+                    .name
+                    .split_once('/')
+                    .ok_or_else(|| DbError::InvalidData("bad ledger account".into()))?;
+                sqlx::query("INSERT INTO pending_bytes VALUES(?,?,?) ON CONFLICT(ledger,account) DO UPDATE SET bytes=excluded.bytes")
+                    .bind(&runtime).bind(&item.name).bind(item.unsettled).execute(&mut *tx).await?;
+                sqlx::query_scalar::<_,String>("SELECT username FROM users JOIN quota_epochs ON users.id=quota_epochs.user_id JOIN user_allocations AS a ON a.user_id=users.id JOIN node_ledgers AS l ON a.node_id=l.node_id WHERE users.id=? AND quota_epochs.epoch=replace(?,'-','') AND l.ledger=?")
+                    .bind(account).bind(epoch).bind(&runtime).fetch_optional(&mut *tx).await?
+            } else {
+                Some(item.name.clone())
+            };
             let (up, down) = advance(&mut tx, &runtime, "user", item).await?;
             if (up, down) == (0, 0) {
                 continue;
             }
             total.0 = total.0.saturating_add(up);
             total.1 = total.1.saturating_add(down);
+            let Some(name) = resolved else { continue };
             if let Some((id, status, limit, used)) =
-                Self::record_user_traffic_delta(&mut tx, &item.name, up, down).await?
+                Self::record_user_traffic_delta(&mut tx, &name, up, down).await?
                 && status == "active"
                 && limit > 0
                 && used >= limit
@@ -139,8 +152,10 @@ mod tests {
             )
             .await?;
         let mut sample = TrafficSnapshot {
+            durable: false,
             runtime_id: Uuid::new_v4(),
             users: vec![AgentTrafficDelta {
+                unsettled: 0,
                 name: "test".into(),
                 bytes_up: 60,
                 bytes_down: 10,

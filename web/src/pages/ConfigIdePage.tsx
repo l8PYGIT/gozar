@@ -46,7 +46,7 @@ export function ConfigIdePage() {
     setBusy(true);
     setErrorMsg(null);
     try {
-      await proxyApi.reloadConfig(editorText, "Applied from Didvan Config IDE");
+      await proxyApi.reloadConfig(editorText, "Applied from Gozar Config IDE");
       toast.success(t("Config validated and hot-reloaded (0 dropped sessions)"));
       void refetchRevisions();
     } catch (err) {

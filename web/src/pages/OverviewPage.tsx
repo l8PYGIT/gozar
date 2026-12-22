@@ -94,21 +94,21 @@ export function OverviewPage({
           <Button
             size="sm"
             variant="primary"
-            onClick={() => runAction("Zurvan Core started", api.zurvanStart)}
+            onClick={() => runAction("thehole started", api.zurvanStart)}
           >
             <Play className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.startCore")}
           </Button>
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => runAction("Zurvan Core restarted", api.zurvanRestart)}
+            onClick={() => runAction("thehole restarted", api.zurvanRestart)}
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.restart")}
           </Button>
           <Button
             size="sm"
             variant="danger"
-            onClick={() => runAction("Zurvan Core stopped", api.zurvanStop)}
+            onClick={() => runAction("thehole stopped", api.zurvanStop)}
           >
             <Square className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.stop")}
           </Button>
@@ -301,7 +301,7 @@ export function OverviewPage({
             </div>
           </div>
           {rollupPoints.length === 0 ? (
-            <div className="flex h-36 items-center justify-center rounded-lg bg-[#161616] border border-[#6E6E6E]/20 text-xs text-[#6E6E6E]">{t("Hourly traffic buckets will appear here as users transfer data through Zurvan Core.")}</div>
+            <div className="flex h-36 items-center justify-center rounded-lg bg-[#161616] border border-[#6E6E6E]/20 text-xs text-[#6E6E6E]">{t("Hourly traffic buckets will appear here as users transfer data through thehole.")}</div>
           ) : (
             <TrafficRollupChart points={rollupPoints} height={184} />
           )}

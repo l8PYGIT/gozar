@@ -74,7 +74,7 @@ impl ZurvanApiClient {
         })
     }
 
-    pub fn local_config(&self, input: &str) -> Result<String, ApiClientError> {
+    pub fn local_config(&self, input: &str, managed: bool) -> Result<String, ApiClientError> {
         let mut table = input
             .parse::<toml::Table>()
             .map_err(|_| ApiClientError::InvalidConfig)?;
@@ -92,6 +92,9 @@ impl ZurvanApiClient {
             "rest_listen".into(),
             toml::Value::String(format!("{host}:{port}")),
         );
+        if managed {
+            api.insert("require_ledger".into(), toml::Value::Boolean(true));
+        }
         if let Some(value) = self.token.as_ref() {
             let token = value
                 .to_str()
@@ -119,6 +122,23 @@ impl ZurvanApiClient {
             });
         }
         Ok(resp.json::<ZurvanHealthInfo>().await?)
+    }
+
+    pub async fn apply_policy(
+        &self,
+        policy: &didvan_shared::AgentSyncResponse,
+    ) -> Result<u64, ApiClientError> {
+        let url = format!("{}/api/v1/managed", self.base_url);
+        Ok(self
+            .http
+            .post(url)
+            .json(policy)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<ReloadEnvelope>()
+            .await?
+            .generation)
     }
 
     pub async fn trigger_reload(&self, config_toml: &str) -> Result<u64, ApiClientError> {

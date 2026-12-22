@@ -302,6 +302,11 @@ pub async fn login_with_api_key(
         return Err(ApiError::Unauthorized("invalid API key".to_owned()));
     };
 
+    if ctx.scope.as_deref() != Some("full_admin") || ctx.edge.is_some() {
+        return Err(ApiError::Forbidden(
+            "scoped keys cannot start panel sessions".into(),
+        ));
+    }
     let Some(owner) = state.db.get_admin_by_id(ctx.admin.id).await? else {
         return Err(ApiError::Unauthorized(
             "API key owner account not found".to_owned(),

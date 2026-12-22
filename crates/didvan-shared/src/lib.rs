@@ -696,6 +696,10 @@ pub struct UserRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CreateUserRequest {
+    pub operation_id: Option<Uuid>,
+    pub lifetime_seconds: Option<i64>,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
     pub expire_at: Option<DateTime<Utc>>,
     pub traffic_limit_bytes: Option<u64>,
     pub username: String,
@@ -779,9 +783,21 @@ pub struct CreatePasskeyRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct Grant {
+    pub account: Uuid,
+    pub epoch: Uuid,
+    pub limit: Option<i64>,
+    pub expires: Option<i64>,
+    pub inbounds: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct AgentSyncResponse {
     pub config_toml: String,
-    pub config_hash: String,
+    pub ledger: Uuid,
+    pub until: i64,
+    pub grants: std::collections::BTreeMap<String, Grant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -923,6 +939,8 @@ pub struct TrafficSummaryResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentTrafficDelta {
+    #[serde(default)]
+    pub unsettled: i64,
     pub name: String,
     pub bytes_up: u64,
     pub bytes_down: u64,
@@ -938,6 +956,8 @@ pub struct AgentTrafficReportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TrafficSnapshot {
+    #[serde(default)]
+    pub durable: bool,
     pub runtime_id: Uuid,
     #[serde(default)]
     pub users: Vec<AgentTrafficDelta>,
@@ -1197,4 +1217,12 @@ pub struct UpsertInboundGroupRequest {
 pub struct SetGroupUsersRequest {
     #[serde(default)]
     pub user_ids: Vec<Uuid>,
+}
+
+impl std::fmt::Debug for AgentSyncResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentSyncResponse")
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
 }

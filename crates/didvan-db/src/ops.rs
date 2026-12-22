@@ -66,7 +66,7 @@ impl Database {
         sqlx::query(
             "INSERT INTO users (id, username, email, status, traffic_limit_bytes, traffic_used_bytes, \
              expire_at, on_hold_duration_secs, ip_limit, sub_token, reset_strategy, owner_admin_id, \
-             created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+             created_at, updated_at, staged) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
         )
         .bind(id.to_string())
         .bind(username.trim())
@@ -80,6 +80,7 @@ impl Database {
         .bind(reset_strategy)
         .bind(owner_admin_id.map(|u| u.to_string()))
         .bind(&now_str)
+        .bind(status=="provisioning")
         .execute(self.pool())
         .await?;
 

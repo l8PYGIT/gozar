@@ -1,0 +1,192 @@
+use crate::{Database, DbError, parse_uuid};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+#[derive(Debug)]
+pub struct Allocation {
+    pub epoch: Uuid,
+    baseline: i64,
+    part: i64,
+    parts: i64,
+}
+
+impl Allocation {
+    pub fn ceiling(&self, total: i64) -> Option<i64> {
+        if total == 0 {
+            return None;
+        }
+        let available = (total - self.baseline).max(0);
+        Some(available / self.parts + i64::from(self.part < available % self.parts))
+    }
+}
+
+impl Database {
+    pub async fn pin_ledger(&self, node: Uuid, ledger: Uuid) -> Result<(), DbError> {
+        sqlx::query("INSERT OR IGNORE INTO node_ledgers VALUES(?,?)")
+            .bind(node.to_string())
+            .bind(ledger.to_string())
+            .execute(self.pool())
+            .await?;
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM node_ledgers WHERE node_id=? AND ledger=?)",
+        )
+        .bind(node.to_string())
+        .bind(ledger.to_string())
+        .fetch_one(self.pool())
+        .await?;
+        if !valid {
+            return Err(DbError::InvalidData(
+                "ledger mismatch, reconcile usage before changing the node ledger".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn set_edge_inbounds(&self, node: Uuid, ids: &[Uuid]) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM edge_inbounds WHERE node_id=?")
+            .bind(node.to_string())
+            .execute(&mut *tx)
+            .await?;
+        for id in ids {
+            sqlx::query("INSERT INTO edge_inbounds VALUES(?,?)")
+                .bind(node.to_string())
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn edge_inbounds(&self, node: Uuid) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar::<_, String>("SELECT inbound_id FROM edge_inbounds WHERE node_id=?")
+            .bind(node.to_string())
+            .fetch_all(self.pool())
+            .await?
+            .iter()
+            .map(|id| parse_uuid(id))
+            .collect()
+    }
+
+    pub async fn allocate_user(&self, user: Uuid, nodes: &[Uuid]) -> Result<(), DbError> {
+        let count = i64::try_from(nodes.len())
+            .map_err(|_| DbError::InvalidData("too many nodes".into()))?;
+        if count == 0 {
+            return Err(DbError::InvalidData("empty allocation".into()));
+        }
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM user_allocations WHERE user_id=?")
+            .bind(user.to_string())
+            .execute(&mut *tx)
+            .await?;
+        for (i, node) in (0_i64..).zip(nodes) {
+            sqlx::query("INSERT INTO user_allocations VALUES(?,?,?,?)")
+                .bind(user.to_string())
+                .bind(node.to_string())
+                .bind(i)
+                .bind(count)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn allocations(&self, node: Uuid) -> Result<BTreeMap<Uuid, Allocation>, DbError> {
+        sqlx::query_as::<_,(String,String,i64,i64,i64)>("SELECT user_id,epoch,baseline,part,parts FROM user_allocations JOIN quota_epochs USING(user_id) WHERE node_id=?")
+         .bind(node.to_string()).fetch_all(self.pool()).await?.into_iter().map(|(user,epoch,baseline,part,parts)|Ok((parse_uuid(&user)?,Allocation{epoch:parse_uuid(&epoch)?,baseline,part,parts}))).collect()
+    }
+
+    pub async fn user_nodes(&self, user: Uuid) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT node_id FROM user_allocations WHERE user_id=? ORDER BY part",
+        )
+        .bind(user.to_string())
+        .fetch_all(self.pool())
+        .await?
+        .iter()
+        .map(|id| parse_uuid(id))
+        .collect()
+    }
+}
+
+impl Database {
+    pub async fn provisioning_result(
+        &self,
+        owner: Uuid,
+        operation: Uuid,
+    ) -> Result<Option<(String, Option<String>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT payload,user_id FROM provisioning_requests WHERE owner=? AND operation=?",
+        )
+        .bind(owner.to_string())
+        .bind(operation.to_string())
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    pub async fn activate_user(
+        &self,
+        user: Uuid,
+        status: &str,
+        owner: Uuid,
+        operation: Option<Uuid>,
+        payload: &str,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        if let Some(op) = operation {
+            sqlx::query("INSERT INTO provisioning_requests VALUES(?,?,?,?)")
+                .bind(owner.to_string())
+                .bind(op.to_string())
+                .bind(payload)
+                .bind(user.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        let res =
+            sqlx::query("UPDATE users SET status=?,updated_at=?,staged=0 WHERE id=? AND staged=1")
+                .bind(status)
+                .bind(chrono::Utc::now().to_rfc3339())
+                .bind(user.to_string())
+                .execute(&mut *tx)
+                .await?;
+        if res.rows_affected() != 1 {
+            return Err(DbError::NotFound);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn recover_provisioning(&self, managed: bool) -> Result<(), DbError> {
+        if !managed {
+            let pinned: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM node_ledgers JOIN nodes ON nodes.id=node_id WHERE is_local=1)",
+            )
+            .fetch_one(self.pool()).await?;
+            if pinned {
+                return Err(DbError::InvalidData(
+                    "this database requires THEHOLE_LEDGER".into(),
+                ));
+            }
+        }
+        sqlx::query("DELETE FROM users WHERE staged=1")
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn abort_provisioning(&self, user: Uuid) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM provisioning_requests WHERE user_id=?")
+            .bind(user.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM users WHERE id=?")
+            .bind(user.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}

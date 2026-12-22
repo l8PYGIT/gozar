@@ -1485,7 +1485,7 @@ export function InboundEditorModal({
                         </FormRow>
                         <FormRow
                           label="Allow All Active Users"
-                          hint="When enabled, all active Didvan users can connect to this inbound."
+                          hint="When enabled, all active Gozar users can connect to this inbound."
                         >
                           <Switch checked={allowAllUsers} onCheckedChange={setAllowAllUsers} />
                         </FormRow>
@@ -2641,7 +2641,7 @@ export function InboundEditorModal({
                             Inbound JSON & Zurvan TOML
                           </h3>
                           <p className="text-xs text-[#6E6E6E]">
-                            Full inbound object and compiled Zurvan Core Build 82 configuration.
+                            Full inbound object and compiled thehole Build 82 configuration.
                           </p>
                         </div>
                         <div className="flex items-center justify-between gap-2 border-b border-[#6E6E6E]/25">

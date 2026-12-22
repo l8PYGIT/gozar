@@ -1,4 +1,6 @@
+import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 import socket
 import socketserver
 import subprocess
@@ -22,6 +24,9 @@ api = base + "/api/v1"
 s = requests.Session()
 s.trust_env = False
 children = []
+duration = int(os.getenv("GOZAR_SOAK_SECONDS", "0"))
+remote_soak = os.getenv("GOZAR_SOAK_EDGE") == "1"
+edge_token = uuid.uuid4().hex
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -102,12 +107,70 @@ def closed(c):
     c.close()
 
 
+def soak(uid, url, token):
+    headers = {"Authorization": "Bearer " + token}
+
+    def snapshot():
+        r = requests.get(url + "/api/v1/stats/snapshot", headers=headers, timeout=5)
+        r.raise_for_status()
+        return r.json()
+
+    def burst(_):
+        start = time.monotonic()
+        with connect(uid, size=65536):
+            return round((time.monotonic() - start) * 1000, 2)
+
+    ledger = snapshot()["runtime_id"]
+    start_time = time.monotonic()
+    expected = 64
+    cycle = 0
+    with connect(uid) as persistent, ThreadPoolExecutor(max_workers=8) as pool:
+        while True:
+            data = os.urandom(65536)
+            persistent.sendall(data)
+            assert exact(persistent, len(data)) == data
+            times = sorted(pool.map(burst, range(16)))
+            expected += 2 * len(data) * 17
+
+            def settled():
+                snap = snapshot()
+                assert snap["durable"] and snap["runtime_id"] == ledger
+                row = next(x for x in snap["users"] if x["name"].startswith(uid + "/"))
+                return (
+                    row["bytes_up"] + row["bytes_down"] == expected
+                    and row["unsettled"] == 0
+                )
+
+            wait_for(settled, 5)
+            elapsed = time.monotonic() - start_time
+            cycle += 1
+            print(
+                json.dumps(
+                    dict(
+                        timestamp=int(time.time()),
+                        elapsed_s=round(elapsed, 2),
+                        cycles=cycle,
+                        new_sessions=cycle * 16,
+                        verified_bytes=expected,
+                        median_ms=round((times[7] + times[8]) / 2, 2),
+                        max_ms=times[-1],
+                    )
+                ),
+                flush=True,
+            )
+            if elapsed >= duration:
+                print("PASS soak", duration, flush=True)
+                return
+            time.sleep(min(30, duration - elapsed))
+
+
 def run():
+    socketserver.ThreadingTCPServer.request_queue_size = 64
     echo = socketserver.ThreadingTCPServer(("127.0.0.1", 18787), Echo)
     echo.daemon_threads = True
     threading.Thread(target=echo.serve_forever, daemon=True).start()
     password = uuid.uuid4().hex
-    start(
+    panel = start(
         [bin_dir + "/didvan-server"],
         DIDVAN_LISTEN="127.0.0.1:8888",
         DIDVAN_INIT_USERNAME="labadmin",
@@ -115,8 +178,11 @@ def run():
         DIDVAN_MASTER_KEY=uuid.uuid4().hex,
         DIDVAN_ZURVAN_BIN=core,
         DIDVAN_ZURVAN_TOKEN=core_token,
+        THEHOLE_LEDGER="local.ledger",
+        GOZAR_LEASE_SECONDS="60" if duration else "18",
     )
     wait_for(lambda: s.get("http://127.0.0.1:9090/health", timeout=1).ok)
+    wait_for(lambda: s.get(base + "/", timeout=2).status_code < 500)
     login = call("/auth/login", {"username": "labadmin", "password": password})
     s.headers.update({"X-CSRF-Token": login["csrf_token"]})
     ib = call(
@@ -137,6 +203,12 @@ def run():
         201,
     )
     denied(ib["id"])
+    call(
+        "/inbounds",
+        dict(ib, tag="unsupported", port=12349, tls_json='{"security":"reality"}'),
+        400,
+    )
+    print("PASS reject unsupported managed transport")
     req = {
         "username": "labuser",
         "traffic_limit_bytes": 5000001,
@@ -146,7 +218,13 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
-    user = call("/users", req, 201)
+    if duration and not remote_soak:
+        trial = call("/users", dict(req, traffic_limit_bytes=0), 201)
+        return soak(trial["id"], "http://127.0.0.1:9090", core_token)
+    order = dict(req, operation_id=str(uuid.uuid4()))
+    user = call("/users", order, 201)
+    assert call("/users", order)["id"] == user["id"]
+    call("/users", dict(order, traffic_limit_bytes=5000003), 409)
     uid = user["id"]
     assert (
         user["traffic_limit_bytes"] == 5000001 and user["expire_at"] == req["expire_at"]
@@ -197,6 +275,7 @@ def run():
     call("/zurvan/restart", {})
     c = connect(uid)
     bulk("delete")
+    call("/users", order, 409)
     closed(c)
     Path("zurvan.toml").write_text("invalid stale configuration")
     call("/zurvan/restart", {})
@@ -208,16 +287,17 @@ def run():
     assert all(u["username"] != "labuser" for u in call("/users"))
     print("PASS unavailable core rejected and no phantom record")
     call("/zurvan/start", {})
-    survivor = call("/users", dict(req, username="survivor"), 201)
-    remote(peer, survivor)
+    remote(req, peer)
+    panel.terminate()
+    panel.wait(timeout=10)
+    restarted = start([bin_dir + "/didvan-server"], DIDVAN_LISTEN="127.0.0.1:8888")
+    assert restarted.wait(timeout=5) == 1
+    print("PASS panel refuses to reopen pinned database without ledger")
 
 
-def remote(peer, survivor):
-    key = call(
-        "/system/api-keys", {"name": "test-agent", "scope": "provisioning"}, 201
-    )["raw_token"]
+def remote(req, local_only):
     node = "edgeA"
-    call(
+    edge_node = call(
         "/nodes",
         {
             "name": node,
@@ -230,14 +310,58 @@ def remote(peer, survivor):
         },
         201,
     )
-    config = call("/agent/sync")["config_toml"].replace(
-        "127.0.0.1:9090", "127.0.0.1:19090"
+    edge_id = edge_node["id"]
+    key = call(
+        "/system/api-keys", {"name": "edge:" + edge_id, "scope": "read_only"}, 201
+    )["raw_token"]
+    edge_headers = {"Authorization": "Bearer " + key}
+    assert requests.get(api + "/users", headers=edge_headers).status_code == 403
+    call("/nodes/" + edge_id + "/inbounds", req["inbound_ids"], 204, "PUT")
+    local = next(n["id"] for n in call("/nodes") if n["is_local"])
+    peer = call(
+        "/users", dict(req, username="edgepeer", node_ids=[local, edge_id]), 201
     )
+    survivor = call(
+        "/users",
+        dict(req, username="survivor", node_ids=[edge_id], traffic_limit_bytes=0),
+        201,
+    )
+    denied(survivor["id"])
+    capped = call(
+        "/users",
+        dict(
+            req, username="capped", node_ids=[local, edge_id], traffic_limit_bytes=128
+        ),
+        201,
+    )
+    connect(capped["id"]).close()
+    denied(capped["id"])
     call("/zurvan/stop", {})
-    Path("edge.toml").write_text(config)
-    start([core, "run", "-c", "edge.toml"])
+    Path("edge.toml").write_text(
+        f'[api]\nsecret="{edge_token}"\nrest_listen="127.0.0.1:19090"\n[[outbounds]]\ntag="direct"\ntype="direct"\n[route]\nfinal="direct"\n'
+    )
     edge = "http://127.0.0.1:19090"
-    wait_for(lambda: s.get(edge + "/health", timeout=1).ok)
+
+    def edge_start():
+        proc = start([core, "run", "-c", "edge.toml"], THEHOLE_LEDGER="edge.ledger")
+        wait_for(lambda: s.get(edge + "/health", timeout=1).ok)
+        return proc
+
+    proc = edge_start()
+    link = edge + "/api/v1/stats/snapshot"
+
+    def edge_snapshot():
+        return requests.get(
+            link, headers={"Authorization": "Bearer " + edge_token}, timeout=5
+        )
+
+    ledger = edge_snapshot().json()["runtime_id"]
+    doc = requests.get(
+        api + "/agent/sync", params={"ledger": ledger}, headers=edge_headers
+    ).json()
+    assert local_only["id"] not in doc["config_toml"]
+    assert doc["grants"]["capped"]["limit"] == 64
+    print("PASS scoped credential and filtered roster")
 
     def usage():
         return next(
@@ -245,12 +369,13 @@ def remote(peer, survivor):
         )
 
     baseline = usage()
-    start(
+    agent = start(
         [bin_dir + "/didvan-agent"],
         DIDVAN_CONTROLLER_URL=base,
         DIDVAN_NODE_NAME=node,
         DIDVAN_API_KEY=key,
         DIDVAN_ZURVAN_API_URL=edge,
+        DIDVAN_ZURVAN_TOKEN=edge_token,
         DIDVAN_ZURVAN_CONFIG="edge.toml",
         DIDVAN_HEARTBEAT_SECS="5",
     )
@@ -262,19 +387,47 @@ def remote(peer, survivor):
     profile = s.get(base + "/sub/" + peer["sub_token"] + "?format=singbox").json()
     assert len([o for o in profile["outbounds"] if o["type"] == "vless"]) == 2
     print("PASS fleet profiles")
+    wait_for(lambda: "edgepeer" in Path("edge.toml").read_text())
+    denied(local_only["id"])
+    connect(capped["id"]).close()
+    denied(capped["id"])
+    print("PASS hard ceiling across two nodes")
     c = connect(peer["id"], size=65536)
-    wait_for(lambda: usage() == baseline + 131072)
-    print("PASS 65536 bytes each direction on an open remote session")
+
+    def peer_bytes():
+        v = next(
+            x
+            for x in edge_snapshot().json()["users"]
+            if x["name"].startswith(peer["id"])
+        )
+        return v["bytes_up"] + v["bytes_down"]
+
+    wait_for(lambda: peer_bytes() == 131072)
+    proc.kill()
+    proc.wait()
     c.close()
-    snapshot = s.get(edge + "/api/v1/stats/snapshot").json()
-    assert snapshot["inbounds"][0]["bytes_up"] == 65536
+    assert "require_ledger = true" in Path("edge.toml").read_text()
+    unmetered = start([core, "run", "-c", "edge.toml"])
+    assert unmetered.wait(timeout=5) != 0
+    print("PASS core rejects managed config without ledger")
+    proc = edge_start()
+    assert peer_bytes() == 131072 and edge_snapshot().json()["runtime_id"] == ledger
+    wait_for(lambda: usage() == baseline + 131072, 25)
+    print("PASS crash recovery and remote usage")
+    snapshot = edge_snapshot().json()
     report = {"node_name": node, "snapshot": snapshot}
-    call("/agent/traffic/snapshot", report, 204)
-    s.get(edge + "/api/v1/stats/users?reset=true").raise_for_status()
-    assert s.get(edge + "/api/v1/stats/snapshot").json()["users"] == snapshot["users"]
-    call("/agent/traffic/snapshot", report, 204)
+    for _ in range(2):
+        assert (
+            requests.post(
+                api + "/agent/traffic/snapshot", headers=edge_headers, json=report
+            ).status_code
+            == 204
+        )
     assert usage() == baseline + 131072
     print("PASS retries counted once")
+    time.sleep(0.5)
+    if duration and remote_soak:
+        return soak(survivor["id"], edge, edge_token)
     watcher = connect(survivor["id"])
     held = connect(peer["id"])
     call("/users/bulk", {"ids": [peer["id"]], "action": "disable"}, 502)
@@ -286,6 +439,13 @@ def remote(peer, survivor):
     assert "127.0.0.1:19090" in Path("edge.toml").read_text()
     denied(peer["id"])
     print("PASS remote revocation while local core is stopped, peer stays up")
+    zombie = connect(survivor["id"])
+    agent.kill()
+    agent.wait()
+    zombie.settimeout(21)
+    closed(zombie)
+    denied(survivor["id"])
+    print("PASS expired lease closes established sessions and blocks new sessions")
 
 
 with tempfile.TemporaryDirectory() as work:

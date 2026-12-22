@@ -179,7 +179,7 @@ export function ApiKeysPage() {
 
         <Card className="p-5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div className="text-sm font-medium text-[#FDFDFD]">{t("API Key Session Login (API Only)")}</div>
+            <div className="text-sm font-medium text-[#FDFDFD]">{t("API Key Session Login (Full Admin Only)")}</div>
             <motion.button
               type="button"
               whileTap={{ scale: 0.96 }}

@@ -1,3 +1,4 @@
+pub mod fleet;
 pub mod ops;
 pub mod proxy;
 mod snapshot;

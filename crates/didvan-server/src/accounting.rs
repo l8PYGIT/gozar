@@ -171,8 +171,25 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
             {
                 let _lock = state.config_lock.lock().await;
                 if let Ok(stats) = zurvan.api.snapshot().await {
+                    if crate::sync::managed() {
+                        let Ok(id) = db.ensure_local_node().await else {
+                            continue;
+                        };
+                        if !stats.durable || db.pin_ledger(id, stats.runtime_id).await.is_err() {
+                            tracing::error!("local ledger mismatch");
+                            continue;
+                        }
+                    }
                     match db.apply_snapshot(None, &stats).await {
-                        Ok(disabled) => sync_inbounds |= !disabled.is_empty(),
+                        Ok(disabled) => {
+                            sync_inbounds |= !disabled.is_empty();
+                            if crate::sync::managed()
+                                && let Err(err) =
+                                    crate::sync::renew_local(&state, stats.runtime_id).await
+                            {
+                                tracing::error!(%err,"lease renewal failed");
+                            }
+                        }
                         Err(err) => tracing::warn!(%err, "accounting transaction failed"),
                     }
                 }

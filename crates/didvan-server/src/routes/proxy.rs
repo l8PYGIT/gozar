@@ -31,12 +31,20 @@ pub async fn list_inbounds(
     Ok(Json(items))
 }
 
+fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> {
+    if crate::sync::managed() && req.is_enabled {
+        crate::sync::validate_managed(&req.protocol, &req.tls_json)?;
+    }
+    Ok(())
+}
+
 pub async fn create_inbound(
     State(state): State<AppState>,
     auth: AuthContext,
     Json(mut req): Json<UpsertInboundRequest>,
 ) -> Result<(StatusCode, Json<InboundRecord>), ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    validate_managed_inbound(&req)?;
     if req.tag.trim().is_empty() || req.port == 0 {
         return Err(ApiError::BadRequest("tag and non-zero port are required".to_owned()));
     }
@@ -70,6 +78,7 @@ pub async fn update_inbound(
     Json(mut req): Json<UpsertInboundRequest>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    validate_managed_inbound(&req)?;
     if req.is_enabled && state.db.has_port_conflict(req.port, Some(id)).await? {
         return Err(ApiError::Conflict(format!(
             "port {} is already assigned to another enabled inbound",

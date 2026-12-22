@@ -9,7 +9,7 @@ use tracing::{info, warn};
 #[command(
     name = "didvan-agent",
     version,
-    about = "Didvan edge node daemon for Zurvan Core"
+    about = "Gozar edge node daemon for thehole"
 )]
 struct AgentArgs {
     #[arg(
@@ -47,6 +47,21 @@ async fn main() {
         .init();
 
     let args = AgentArgs::parse();
+    let ok_url = reqwest::Url::parse(&args.controller_url).is_ok_and(|url| {
+        url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    });
+    if !ok_url
+        || args.api_key.as_deref().is_none_or(str::is_empty)
+        || args.zurvan_token.as_deref().is_none_or(|t| t.trim().len() < 32)
+        || !(5..=30).contains(&args.heartbeat_secs)
+    {
+        tracing::error!(
+            "use a node key, private core token, HTTPS controller or loopback, and heartbeat interval of 5 to 30 seconds"
+        );
+        std::process::exit(1);
+    }
     let base = args.controller_url.trim_end_matches('/');
     let heartbeat_url = format!("{base}/api/v1/agent/heartbeat");
     let sync_url = format!("{base}/api/v1/agent/sync");
@@ -67,7 +82,7 @@ async fn main() {
         .unwrap_or_else(|_| reqwest::Client::new());
 
     let mut sys = System::new();
-    let mut last_hash = String::new();
+    let mut last_config = String::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(args.heartbeat_secs.max(5)));
     info!(node = %args.node_name, controller = %heartbeat_url, "didvan-agent started");
 
@@ -103,8 +118,13 @@ async fn main() {
             warn!(error = %err, "controller heartbeat failed; retrying next interval");
         }
 
-        match core.snapshot().await {
+        let ledger = match core.snapshot().await {
             Ok(snapshot) => {
+                if !snapshot.durable {
+                    warn!("durable core required");
+                    continue;
+                }
+                let id = snapshot.runtime_id;
                 let report = AgentTrafficReportRequest {
                     node_name: args.node_name.clone(),
                     snapshot,
@@ -118,20 +138,25 @@ async fn main() {
                     .await
                     .and_then(reqwest::Response::error_for_status)
                 {
-                    warn!(%err, "snapshot rejected, next report will include unacknowledged usage");
+                    warn!(%err, "snapshot rejected, withholding renewal");
+                    continue;
                 }
+                id
             }
-            Err(err) => warn!(%err, "cannot read cumulative traffic snapshot"),
-        }
+            Err(err) => {
+                warn!(%err, "cannot read cumulative traffic snapshot");
+                continue;
+            }
+        };
 
-        let mut sync_req = client.get(&sync_url);
+        let mut sync_req = client.get(&sync_url).query(&[("ledger", ledger)]);
         if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
             sync_req = sync_req.bearer_auth(key.trim());
         }
         if let Ok(resp) = sync_req.send().await
             && resp.status().is_success()
-            && let Ok(sync_data) = resp.json::<AgentSyncResponse>().await
-            && sync_data.config_hash != last_hash
+            && let Ok(mut sync_data) = resp.json::<AgentSyncResponse>().await
+            && sync_data.ledger == ledger
         {
             let path = std::path::Path::new(&args.zurvan_config_path);
             let dir = path
@@ -141,25 +166,28 @@ async fn main() {
             let result = async {
                 use std::io::Write;
                 let config = core
-                    .local_config(&sync_data.config_toml)
+                    .local_config(&sync_data.config_toml, true)
                     .map_err(std::io::Error::other)?;
-                let mut file = tempfile::NamedTempFile::new_in(dir)?;
-                file.write_all(config.as_bytes())?;
-                file.as_file().sync_all()?;
-                core.trigger_reload(&config)
+                sync_data.config_toml = config;
+                core.apply_policy(&sync_data)
                     .await
                     .map_err(std::io::Error::other)?;
-                file.persist(path).map_err(|e| e.error)?;
+                if last_config != sync_data.config_toml {
+                    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                    file.write_all(sync_data.config_toml.as_bytes())?;
+                    file.as_file().sync_all()?;
+                    file.persist(path).map_err(|e| e.error)?;
+                    last_config.clone_from(&sync_data.config_toml);
+                }
                 Ok::<_, std::io::Error>(())
             }
             .await;
             match result {
-                Ok(()) => {
-                    info!(hash = %sync_data.config_hash, "core configuration applied");
-                    last_hash = sync_data.config_hash;
-                }
+                Ok(()) => tracing::debug!("lease renewed"),
                 Err(err) => warn!(%err, "configuration sync failed, will retry"),
             }
+        } else {
+            warn!("no valid node policy, lease will expire");
         }
     }
 }

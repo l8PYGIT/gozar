@@ -277,7 +277,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
         onRestartCore={() => {
           void api
             .zurvanRestart()
-            .then(() => toast.success(t("Zurvan Core restarted")))
+            .then(() => toast.success(t("thehole restarted")))
             .catch((e: unknown) => toast.error(e instanceof Error ? e.message : t("Restart failed")));
         }}
       />

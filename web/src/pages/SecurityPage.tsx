@@ -139,7 +139,7 @@ export function SecurityPage({
       const cred = (await navigator.credentials.create({
         publicKey: {
           challenge: fromBase64Url(start.challenge) as BufferSource,
-          rp: { name: "Didvan", id: window.location.hostname },
+          rp: { name: "Gozar", id: window.location.hostname },
           user: {
             id: new TextEncoder().encode(start.user_id),
             name: start.username,

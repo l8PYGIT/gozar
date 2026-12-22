@@ -20,7 +20,7 @@ use didvan_server::telemetry::{EventBus, spawn_telemetry_tasks};
 #[command(
     name = "didvan-server",
     version,
-    about = "Didvan proxy management panel for Zurvan Core"
+    about = "Gozar proxy management panel for thehole"
 )]
 struct ServerArgs {
     #[arg(long, env = "DIDVAN_LISTEN", default_value = "0.0.0.0:8443")]
@@ -70,6 +70,16 @@ async fn main() {
 
     let args = ServerArgs::parse();
 
+    if didvan_server::sync::managed()
+        && !args.init_only
+        && !args.reset_password
+        && (args.master_key == "didvan-dev-master-key-change-me"
+            || args.master_key.len() < 32
+            || args.zurvan_token.as_deref().is_none_or(|t| t.len() < 32))
+    {
+        error!("managed operation requires private master and core secrets of at least 32 bytes");
+        std::process::exit(1);
+    }
     let db = match Database::connect(&args.database_url).await {
         Ok(db) => db,
         Err(err) => {
@@ -94,6 +104,10 @@ async fn main() {
         return;
     }
 
+    if let Err(err) = db.recover_provisioning(didvan_server::sync::managed()).await {
+        error!(error = %err, "failed to recover interrupted provisioning");
+        std::process::exit(1);
+    }
     if args.init_username.is_some() && args.init_password.is_some() {
         let _ = bootstrap_admin(&db, args.init_username.as_deref(), args.init_password.as_deref()).await;
     }
@@ -166,7 +180,7 @@ async fn serve_http(listen: SocketAddr, app: axum::Router, zurvan: &ZurvanBridge
         }
     };
 
-    info!(listen = %listen, protocol = "http", "Didvan server listening");
+    info!(listen = %listen, protocol = "http", "Gozar server listening");
     if let Err(err) = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -206,7 +220,7 @@ async fn serve_https(
         shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
     });
 
-    info!(listen = %listen, protocol = "https", cert = %cert_path, "Didvan server listening");
+    info!(listen = %listen, protocol = "https", cert = %cert_path, "Gozar server listening");
     if let Err(err) = axum_server::bind_rustls(listen, tls_config)
         .handle(handle)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
@@ -256,7 +270,7 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
-    info!("shutdown signal received, stopping Didvan server");
+    info!("shutdown signal received, stopping Gozar server");
 }
 
 async fn bootstrap_admin(

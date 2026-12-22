@@ -21,6 +21,8 @@ pub const API_KEY_HEADER_NAME: &str = "x-api-key";
 
 #[derive(Debug, Clone)]
 pub struct AuthContext {
+    pub edge: Option<uuid::Uuid>,
+    pub scope: Option<String>,
     pub admin: AdminRecord,
     pub csrf_token: String,
     pub token_hash: String,
@@ -84,6 +86,13 @@ pub async fn resolve_auth_from_api_key(
     };
     let _ = state.db.touch_api_key_used(key_rec.id).await;
     let scope_role = scope_to_role(&key_rec.scope);
+    let edge = key_rec
+        .name
+        .strip_prefix("edge:")
+        .and_then(|id| uuid::Uuid::parse_str(id).ok());
+    if key_rec.created_by.is_none() {
+        return Ok(None);
+    }
 
     let admin = if let Some(owner_id) = key_rec.created_by
         && let Some(mut owner) = state.db.get_admin_by_id(owner_id).await?
@@ -115,6 +124,8 @@ pub async fn resolve_auth_from_api_key(
         admin,
         csrf_token: String::new(),
         token_hash: key_hash,
+        edge,
+        scope: Some(key_rec.scope),
     }))
 }
 
@@ -143,6 +154,8 @@ pub async fn resolve_auth_from_token(
         admin,
         csrf_token: session.csrf_token,
         token_hash,
+        edge: None,
+        scope: None,
     }))
 }
 
@@ -160,6 +173,29 @@ impl FromRequestParts<AppState> for AuthContext {
             .await?
             .ok_or_else(|| ApiError::Unauthorized("session invalid or expired".to_owned()))?;
 
+        let path = parts.uri.path();
+        let route = path
+            .split_once("/api/v1/")
+            .map_or(path.trim_start_matches('/'), |(_, r)| r);
+        if ctx.edge.is_some()
+            && !matches!(
+                route,
+                "agent/sync" | "agent/heartbeat" | "agent/traffic/snapshot"
+            )
+        {
+            return Err(ApiError::Forbidden(
+                "node credential is restricted to agent APIs".into(),
+            ));
+        }
+        if ctx.scope.as_deref() == Some("provisioning")
+            && !(route == "users"
+                || route.starts_with("users/")
+                || (parts.method == Method::GET && matches!(route, "inbounds" | "zurvan/status")))
+        {
+            return Err(ApiError::Forbidden(
+                "provisioning scope required route".into(),
+            ));
+        }
         let is_mutating = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         if is_mutating && used_cookie {
             let header_csrf = parts

@@ -146,7 +146,7 @@ export function InboundsPage() {
     try {
       const synth = await proxyApi.synthesizeConfig();
       await proxyApi.reloadConfig(synth.config_toml, "Apply inbounds from panel");
-      toast.success(t("Zurvan Core hot-reloaded with active inbounds"));
+      toast.success(t("thehole hot-reloaded with active inbounds"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("Failed to apply config"));
     } finally {
