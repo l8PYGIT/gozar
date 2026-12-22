@@ -149,15 +149,13 @@ async fn enforce_ip_limits(db: &Database, zurvan: &ZurvanBridge, events: &EventB
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn spawn_accounting_task(
-    db: Database,
-    zurvan: ZurvanBridge,
-    events: EventBus,
-    online_users_by_node: std::sync::Arc<
-        dashmap::DashMap<String, (std::time::Instant, std::collections::BTreeMap<String, usize>)>,
-    >,
-) {
+pub fn spawn_accounting_task(state: crate::state::AppState) {
     tokio::spawn(async move {
+        let db = state.db.clone();
+        let zurvan = state.zurvan.clone();
+        let events = state.events.clone();
+        let online_users_by_node = state.online_users_by_node.clone();
+        let mut sync_inbounds = false;
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             interval.tick().await;
@@ -170,116 +168,34 @@ pub fn spawn_accounting_task(
                 );
             }
 
-            if let Ok(stats) = zurvan.api.query_stats(true).await {
-                let mut local_up: u64 = 0;
-                let mut local_down: u64 = 0;
-                for item in stats.users {
-                    local_up = local_up.saturating_add(item.bytes_up);
-                    local_down = local_down.saturating_add(item.bytes_down);
-                    if item.bytes_up == 0 && item.bytes_down == 0 {
-                        continue;
-                    }
-                    if let Ok(Some((user_id, status, limit, used))) = db
-                        .record_user_traffic_delta(&item.name, item.bytes_up, item.bytes_down)
-                        .await
-                        && status == "active"
-                        && limit > 0
-                        && used >= limit
-                    {
-                        let _ = db.update_user_status(user_id, "limited").await;
-                        let _ = zurvan.api.remove_user(&item.name).await;
-                        events.publish_alert(
-                            AlertSeverity::Warning,
-                            "Quota Exceeded",
-                            format!("User '{}' reached traffic cap and was suspended", item.name),
-                        );
-                    }
-                }
-                if local_up > 0 || local_down > 0 {
-                    let _ = db.record_local_node_traffic_delta(local_up, local_down).await;
-                }
-                let mut inbound_disabled = false;
-                for item in stats.inbounds {
-                    if item.bytes_up == 0 && item.bytes_down == 0 {
-                        continue;
-                    }
-                    if let Ok(Some((inbound_id, is_enabled, limit, used))) = db
-                        .record_inbound_traffic_delta(&item.name, item.bytes_up, item.bytes_down)
-                        .await
-                        && is_enabled
-                        && limit > 0
-                        && used >= limit
-                    {
-                        let _ = db.set_inbound_enabled(inbound_id, false).await;
-                        inbound_disabled = true;
-                        events.publish_alert(
-                            AlertSeverity::Warning,
-                            "Inbound Traffic Cap Reached",
-                            format!("Inbound '{}' reached its total flow cap and was disabled", item.name),
-                        );
-                    }
-                }
-                if let Ok(expired_inbounds) = db.expire_overdue_inbounds().await {
-                    for tag in expired_inbounds {
-                        inbound_disabled = true;
-                        events.publish_alert(
-                            AlertSeverity::Warning,
-                            "Inbound Expired",
-                            format!("Inbound '{tag}' expired and was disabled"),
-                        );
-                    }
-                }
-                if inbound_disabled
-                    && let (Ok(inbounds), Ok(outbounds), Ok(rules), Ok(rule_sets), Ok(users), Ok(bindings)) = (
-                        db.list_inbounds().await,
-                        db.list_outbounds().await,
-                        db.list_routing_rules().await,
-                        db.list_rule_sets().await,
-                        db.list_users().await,
-                        db.list_all_user_inbound_bindings().await,
-                    )
-                {
-                    let dns = match db.get_setting("split_dns_config").await.ok().flatten() {
-                        Some(raw) => serde_json::from_str(&raw)
-                            .unwrap_or_else(|_| crate::config_gen::default_split_dns()),
-                        None => crate::config_gen::default_split_dns(),
-                    };
-                    let toml = crate::config_gen::synthesize_zurvan_toml(
-                        &inbounds,
-                        &outbounds,
-                        &rules,
-                        &rule_sets,
-                        &dns,
-                        &users,
-                        &bindings,
-                        zurvan.api.base_url(),
-                        None,
-                    );
-                    let _ = zurvan.api.trigger_reload(&toml).await;
-                }
-            }
-
-            if let Ok(reset_count) = db.run_scheduled_traffic_resets().await
-                && reset_count > 0
             {
-                events.publish_alert(
-                    AlertSeverity::Info,
-                    "Scheduled Traffic Reset",
-                    format!("Reset periodic traffic counters for {reset_count} record(s)"),
-                );
-            }
-
-            if let Ok(expired_users) = db.expire_overdue_users().await {
-                for username in expired_users {
-                    let _ = zurvan.api.remove_user(&username).await;
-                    events.publish_alert(
-                        AlertSeverity::Warning,
-                        "Subscription Expired",
-                        format!("User '{username}' expired and was revoked from Zurvan Core"),
-                    );
+                let _lock = state.config_lock.lock().await;
+                if let Ok(stats) = zurvan.api.snapshot().await {
+                    match db.apply_snapshot(None, &stats).await {
+                        Ok(disabled) => sync_inbounds |= !disabled.is_empty(),
+                        Err(err) => tracing::warn!(%err, "accounting transaction failed"),
+                    }
+                }
+                if let Ok(expired) = db.expire_overdue_inbounds().await {
+                    sync_inbounds |= !expired.is_empty();
+                }
+                match db.run_scheduled_traffic_resets().await {
+                    Ok(count) => sync_inbounds |= count > 0,
+                    Err(err) => tracing::warn!(%err, "traffic reset failed"),
+                }
+                if let Err(err) = db.expire_overdue_users().await {
+                    tracing::warn!(%err, "expiry processing failed");
+                }
+                if let Err(err) = crate::sync::drain_revocations(&state).await {
+                    tracing::warn!(%err, "revocation pending, will retry");
                 }
             }
-
+            if sync_inbounds {
+                match crate::sync::auto_sync_zurvan(&state, None, "Inbound limit or expiry").await {
+                    Ok(()) => sync_inbounds = false,
+                    Err(err) => tracing::warn!(%err, "inbound update pending"),
+                }
+            }
             enforce_ip_limits(&db, &zurvan, &events).await;
 
             if let Ok(purged) = db.purge_expired_firewall_bans().await

@@ -1,5 +1,6 @@
 pub mod ops;
 pub mod proxy;
+mod snapshot;
 pub mod system;
 pub mod vault;
 

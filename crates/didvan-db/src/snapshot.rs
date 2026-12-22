@@ -1,0 +1,180 @@
+use didvan_shared::{AgentTrafficDelta, TrafficSnapshot};
+use sqlx::SqliteConnection;
+
+use crate::{Database, DbError};
+
+async fn advance(
+    conn: &mut SqliteConnection,
+    runtime: &str,
+    kind: &str,
+    item: &AgentTrafficDelta,
+) -> Result<(u64, u64), DbError> {
+    let invalid = |_| DbError::InvalidData("traffic counter exceeds SQLite range".into());
+    let up = i64::try_from(item.bytes_up).map_err(invalid)?;
+    let down = i64::try_from(item.bytes_down).map_err(invalid)?;
+    let (a, b): (i64, i64) = sqlx::query_as(
+        "SELECT up, down FROM traffic_watermarks WHERE runtime_id=? AND kind=? AND name=?",
+    )
+    .bind(runtime)
+    .bind(kind)
+    .bind(&item.name)
+    .fetch_optional(&mut *conn)
+    .await?
+    .unwrap_or_default();
+    if up <= a && down <= b {
+        return Ok((0, 0));
+    }
+    sqlx::query("INSERT OR REPLACE INTO traffic_watermarks VALUES (?, ?, ?, ?, ?)")
+        .bind(runtime)
+        .bind(kind)
+        .bind(&item.name)
+        .bind(up.max(a))
+        .bind(down.max(b))
+        .execute(&mut *conn)
+        .await?;
+    Ok((up.abs_diff(up.min(a)), down.abs_diff(down.min(b))))
+}
+
+impl Database {
+    pub async fn apply_snapshot(
+        &self,
+        node: Option<&str>,
+        snapshot: &TrafficSnapshot,
+    ) -> Result<Vec<String>, DbError> {
+        let runtime = snapshot.runtime_id.to_string();
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut disabled = Vec::new();
+        let mut total = (0_u64, 0_u64);
+        for item in &snapshot.users {
+            let (up, down) = advance(&mut tx, &runtime, "user", item).await?;
+            if (up, down) == (0, 0) {
+                continue;
+            }
+            total.0 = total.0.saturating_add(up);
+            total.1 = total.1.saturating_add(down);
+            if let Some((id, status, limit, used)) =
+                Self::record_user_traffic_delta(&mut tx, &item.name, up, down).await?
+                && status == "active"
+                && limit > 0
+                && used >= limit
+            {
+                sqlx::query("UPDATE users SET status='limited' WHERE id=?")
+                    .bind(id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        for item in &snapshot.inbounds {
+            let (up, down) = advance(&mut tx, &runtime, "inbound", item).await?;
+            if (up, down) == (0, 0) {
+                continue;
+            }
+            if let Some((id, true, limit, used)) =
+                Self::record_inbound_traffic_delta(&mut tx, &item.name, up, down).await?
+                && limit > 0
+                && used >= limit
+            {
+                sqlx::query("UPDATE inbounds SET is_enabled=0 WHERE id=?")
+                    .bind(id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                disabled.push(item.name.clone());
+            }
+        }
+        if total != (0, 0) {
+            let result = sqlx::query(
+                "UPDATE nodes SET traffic_up_bytes=traffic_up_bytes+?1, traffic_down_bytes=traffic_down_bytes+?2
+                 WHERE (?3 IS NULL AND is_local=1) OR (name=?3 AND is_local=0)",
+            )
+            .bind(i64::try_from(total.0).map_err(|_| DbError::InvalidData("upload overflow".into()))?)
+            .bind(i64::try_from(total.1).map_err(|_| DbError::InvalidData("download overflow".into()))?)
+            .bind(node)
+            .execute(&mut *tx).await?;
+            if result.rows_affected() != 1 {
+                return Err(DbError::NotFound);
+            }
+        }
+        tx.commit().await?;
+        Ok(disabled)
+    }
+
+    pub async fn pending_revocations(&self) -> Result<Vec<String>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT username FROM pending_revocations")
+                .fetch_all(self.pool())
+                .await?,
+        )
+    }
+
+    pub async fn acknowledge_revocation(&self, name: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM pending_revocations WHERE username=?")
+            .bind(name)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn counters_and_revocations_survive_replay_and_rollback() -> Result<(), DbError> {
+        let db = Database::connect("sqlite::memory:").await?;
+        db.ensure_local_node().await?;
+        let user = db
+            .create_user(
+                "test",
+                None,
+                "active",
+                100,
+                None,
+                None,
+                0,
+                "test-token",
+                "no_reset",
+                None,
+            )
+            .await?;
+        let mut sample = TrafficSnapshot {
+            runtime_id: Uuid::new_v4(),
+            users: vec![AgentTrafficDelta {
+                name: "test".into(),
+                bytes_up: 60,
+                bytes_down: 10,
+            }],
+            inbounds: vec![],
+        };
+        assert!(db.apply_snapshot(Some("unknown"), &sample).await.is_err());
+        assert_eq!(
+            db.get_user_by_id(user.id)
+                .await?
+                .ok_or(DbError::NotFound)?
+                .traffic_used_bytes,
+            0
+        );
+        db.apply_snapshot(None, &sample).await?;
+        db.apply_snapshot(None, &sample).await?;
+        sample.users[0].bytes_up = 20;
+        sample.users[0].bytes_down = 15;
+        db.apply_snapshot(None, &sample).await?;
+        assert_eq!(
+            db.get_user_by_id(user.id)
+                .await?
+                .ok_or(DbError::NotFound)?
+                .traffic_used_bytes,
+            75
+        );
+        sample.runtime_id = Uuid::new_v4();
+        db.apply_snapshot(None, &sample).await?;
+        let current = db.get_user_by_id(user.id).await?.ok_or(DbError::NotFound)?;
+        assert_eq!(current.traffic_used_bytes, 110);
+        assert_eq!(current.status, "limited");
+        assert_eq!(db.pending_revocations().await?, ["test"]);
+        db.acknowledge_revocation("test").await?;
+        assert_eq!(db.pending_revocations().await?, Vec::<String>::new());
+        Ok(())
+    }
+}

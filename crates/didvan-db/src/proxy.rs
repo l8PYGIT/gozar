@@ -77,8 +77,8 @@ impl Database {
         row.as_ref().map(parse_inbound_row).transpose()
     }
 
-    pub async fn record_inbound_traffic_delta(
-        &self,
+    pub(crate) async fn record_inbound_traffic_delta(
+        conn: &mut sqlx::SqliteConnection,
         tag: &str,
         bytes_up: u64,
         bytes_down: u64,
@@ -93,7 +93,7 @@ impl Database {
         .bind(delta)
         .bind(&now_str)
         .bind(tag)
-        .execute(self.pool())
+        .execute(&mut *conn)
         .await?;
         if res.rows_affected() == 0 {
             return Ok(None);
@@ -103,7 +103,7 @@ impl Database {
         let up_i = i64::try_from(bytes_up).unwrap_or(i64::MAX);
         let down_i = i64::try_from(bytes_down).unwrap_or(i64::MAX);
         for (res_name, bucket) in [("hourly", &hour_bucket), ("daily", &day_bucket)] {
-            let _ = sqlx::query(
+            sqlx::query(
                 "INSERT INTO traffic_rollups (entity_type, entity_id, bucket_ts, resolution, bytes_up, bytes_down) \
                  VALUES ('inbound', ?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(entity_type, entity_id, bucket_ts, resolution) DO UPDATE \
@@ -114,14 +114,14 @@ impl Database {
             .bind(res_name)
             .bind(up_i)
             .bind(down_i)
-            .execute(self.pool())
-            .await;
+            .execute(&mut *conn)
+            .await?;
         }
         let row = sqlx::query(
             "SELECT id, is_enabled, traffic_limit_bytes, traffic_used_bytes FROM inbounds WHERE tag = ?1 LIMIT 1",
         )
         .bind(tag)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *conn)
         .await?;
         let Some(row) = row else {
             return Ok(None);

@@ -39,13 +39,17 @@ pub async fn ensure_zurvan_config(config_path: &str, api_base_url: &str) -> Resu
     Ok(())
 }
 
-async fn ensure_config_exists(state: &AppState) -> Result<(), ApiError> {
-    ensure_zurvan_config(
-        state.zurvan.supervisor.config_path(),
-        state.zurvan.api.base_url(),
-    )
-    .await
-    .map_err(ApiError::BadRequest)
+pub async fn ensure_config_exists(state: &AppState) -> Result<(), ApiError> {
+    if !state.db.list_inbounds().await?.is_empty()
+        || state.db.get_setting("managed_config").await?.is_some()
+    {
+        return crate::sync::persist_users(state).await;
+    }
+    if !std::path::Path::new(state.zurvan.supervisor.config_path()).exists() {
+        let config = bootstrap_default_zurvan_toml(state.zurvan.api.base_url());
+        crate::sync::commit(state, crate::sync::stage_config(state, &config)?)?;
+    }
+    Ok(())
 }
 
 pub async fn status(
@@ -55,11 +59,30 @@ pub async fn status(
     Json(state.zurvan.status().await)
 }
 
+async fn wait_until_ready(state: &AppState) -> Result<(), ApiError> {
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if state.zurvan.api.snapshot().await.is_ok() {
+            return Ok(());
+        }
+    }
+    state.zurvan.api.snapshot().await?;
+    Ok(())
+}
+
+async fn collect_before_stop(state: &AppState) -> Result<(), ApiError> {
+    if let Ok(snapshot) = state.zurvan.api.snapshot().await {
+        state.db.apply_snapshot(None, &snapshot).await?;
+    }
+    Ok(())
+}
+
 pub async fn start_core(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
     ensure_config_exists(&state).await?;
     state
         .zurvan
@@ -67,7 +90,7 @@ pub async fn start_core(
         .start()
         .await
         .map_err(ApiError::BadRequest)?;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    wait_until_ready(&state).await?;
     let status = state.zurvan.status().await;
     if let Some(err) = status.last_error.as_deref()
         && status.supervisor_state == didvan_shared::SupervisorState::Crashed
@@ -87,6 +110,8 @@ pub async fn stop_core(
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
+    collect_before_stop(&state).await?;
     state
         .zurvan
         .supervisor
@@ -106,6 +131,8 @@ pub async fn restart_core(
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
+    collect_before_stop(&state).await?;
     ensure_config_exists(&state).await?;
     state
         .zurvan
@@ -113,7 +140,7 @@ pub async fn restart_core(
         .restart()
         .await
         .map_err(ApiError::BadRequest)?;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    wait_until_ready(&state).await?;
     state.events.publish_alert(
         AlertSeverity::Info,
         "Zurvan Core Restarted",
@@ -147,30 +174,8 @@ pub async fn hot_reload(
         )));
     }
 
-    let config_path = state.zurvan.supervisor.config_path();
-    if let Some(parent) = std::path::Path::new(config_path).parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    tokio::fs::write(config_path, &req.config_toml)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to persist config: {e}")))?;
-
-    let generation = if state.zurvan.cli.is_available() {
-        let _ = state.zurvan.supervisor.restart().await;
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        state
-            .zurvan
-            .api
-            .health()
-            .await
-            .map_or(1_i64, |h| i64::try_from(h.generation).unwrap_or(1))
-    } else if let Ok(generation) = state.zurvan.api.trigger_reload(&req.config_toml).await {
-        i64::try_from(generation).unwrap_or(1)
-    } else {
-        1
-    };
+    let _lock = state.config_lock.lock().await;
+    let generation = crate::sync::reload(&state, &req.config_toml).await?;
     let summary = req
         .summary
         .unwrap_or_else(|| "Hot reload via Didvan".to_owned());
@@ -322,9 +327,10 @@ pub async fn reality_check(
 
 pub async fn list_users(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<Vec<ZurvanDynamicUser>>, ApiError> {
-    let users = state.zurvan.api.list_users().await.unwrap_or_default();
+    auth.require_role(AdminRole::Admin)?;
+    let users = state.zurvan.api.list_users().await?;
     Ok(Json(users))
 }
 
@@ -333,7 +339,11 @@ pub async fn add_user(
     auth: AuthContext,
     Json(user): Json<ZurvanDynamicUser>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::Reseller)?;
+    auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
+    if !state.db.list_inbounds().await?.is_empty() {
+        return Err(ApiError::Conflict("use the managed users API".into()));
+    }
     state.zurvan.api.add_user(&user).await?;
     Ok(StatusCode::CREATED)
 }
@@ -343,7 +353,11 @@ pub async fn remove_user(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::Reseller)?;
+    auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
+    if !state.db.list_inbounds().await?.is_empty() {
+        return Err(ApiError::Conflict("use the managed users API".into()));
+    }
     state.zurvan.api.remove_user(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -352,15 +366,7 @@ pub async fn stats(
     State(state): State<AppState>,
     _auth: AuthContext,
 ) -> Result<Json<ZurvanStatsResponse>, ApiError> {
-    let traffic = state
-        .zurvan
-        .api
-        .query_stats(false)
-        .await
-        .unwrap_or(ZurvanStatsResponse {
-            users: Vec::new(),
-            inbounds: Vec::new(),
-        });
+    let traffic = state.zurvan.api.query_stats(false).await?;
     Ok(Json(traffic))
 }
 

@@ -3,18 +3,18 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::Host;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use didvan_shared::{
     AdminRole, CreateSubscriptionRequest, PublicSubPortalData, ShareUriItem, SubscriptionProfile,
 };
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::{AuthContext, password};
+use crate::auth::AuthContext;
 use crate::error::ApiError;
 use crate::share_uri::{build_share_uris, render_subscription};
 use crate::state::AppState;
-use crate::sync::{sync_user_live_add, sync_user_live_remove};
+use crate::sync::sync_user_live_remove;
 
 #[derive(Debug, Deserialize)]
 pub struct SubFormatQuery {
@@ -161,7 +161,12 @@ pub async fn list_subscriptions(
     auth: AuthContext,
 ) -> Result<Json<Vec<SubscriptionProfile>>, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
-    let subs = state.db.list_subscriptions().await?;
+    let mut subs = state.db.list_subscriptions().await?;
+    if auth.admin.role == AdminRole::Reseller {
+        let own = state.db.list_users_by_owner(auth.admin.id).await?;
+        let ids: std::collections::HashSet<_> = own.iter().map(|u| u.id).collect();
+        subs.retain(|s| ids.contains(&s.id));
+    }
     Ok(Json(subs))
 }
 
@@ -171,33 +176,29 @@ pub async fn create_subscription(
     Json(req): Json<CreateSubscriptionRequest>,
 ) -> Result<(StatusCode, Json<SubscriptionProfile>), ApiError> {
     auth.require_role(AdminRole::Reseller)?;
-    let username = req.username.trim();
-    if username.len() < 2 || username.len() > 64 {
-        return Err(ApiError::BadRequest(
-            "username must be between 2 and 64 characters".to_owned(),
-        ));
-    }
-    let limit_bytes = i64::try_from(req.traffic_limit_gb.saturating_mul(1024 * 1024 * 1024))
-        .unwrap_or(i64::MAX);
-    let expire_at = req
-        .expire_days
-        .filter(|&d| d > 0)
-        .map(|d| Utc::now() + Duration::days(i64::from(d)));
-    let token = password::generate_token();
-
+    let (_, Json(user)) = super::ops::create_user(
+        State(state.clone()),
+        auth,
+        Json(didvan_shared::CreateUserRequest {
+            username: req.username,
+            email: req.email,
+            traffic_limit_gb: Some(req.traffic_limit_gb),
+            traffic_limit_bytes: None,
+            expire_days: req.expire_days,
+            expire_at: None,
+            ip_limit: req.ip_limit,
+            on_hold_days: None,
+            reset_strategy: "no_reset".into(),
+            inbound_ids: Vec::new(),
+            group_ids: Vec::new(),
+        }),
+    )
+    .await?;
     let created = state
         .db
-        .create_subscription(
-            username,
-            req.email.as_deref(),
-            limit_bytes,
-            expire_at,
-            req.ip_limit,
-            &token,
-            Some(auth.admin.id),
-        )
-        .await?;
-    sync_user_live_add(&state, created.id).await;
+        .get_subscription_by_token(&user.sub_token)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("subscription not found".into()))?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -207,12 +208,20 @@ pub async fn delete_subscription(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
+    let _lock = state.config_lock.lock().await;
     let existing = state.db.get_user_by_id(id).await?;
+    if auth.admin.role == AdminRole::Reseller
+        && existing.as_ref().and_then(|u| u.owner_admin_id) != Some(auth.admin.id)
+    {
+        return Err(ApiError::Forbidden(
+            "subscription belongs to another owner".into(),
+        ));
+    }
     if !state.db.delete_subscription(id).await? {
         return Err(ApiError::NotFound("subscription not found".to_owned()));
     }
     if let Some(u) = existing {
-        sync_user_live_remove(&state, &u.username).await;
+        sync_user_live_remove(&state, &u.username).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -259,9 +268,27 @@ pub async fn subscription_uris(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
+    if !matches!(sub.status.as_str(), "active" | "on_hold")
+        || sub.expire_at.is_some_and(|t| t <= Utc::now())
+        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
+    {
+        return Err(ApiError::NotFound("subscription not available".into()));
+    }
+    if auth.admin.role == AdminRole::Reseller
+        && state
+            .db
+            .get_user_by_id(sub.id)
+            .await?
+            .and_then(|u| u.owner_admin_id)
+            != Some(auth.admin.id)
+    {
+        return Err(ApiError::Forbidden(
+            "subscription belongs to another owner".into(),
+        ));
+    }
     let inbounds = state.db.list_inbounds().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await.unwrap_or_default();
+    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
     Ok(Json(build_fleet_share_uris(&host, &nodes, &sub, &inbounds, &bindings)))
@@ -279,9 +306,15 @@ pub async fn public_portal_data(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
+    if !matches!(sub.status.as_str(), "active" | "on_hold")
+        || sub.expire_at.is_some_and(|t| t <= Utc::now())
+        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
+    {
+        return Err(ApiError::NotFound("subscription not available".into()));
+    }
     let inbounds = state.db.list_inbounds().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await.unwrap_or_default();
+    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
     let scheme = panel_scheme(&headers);
@@ -333,9 +366,15 @@ pub async fn public_sub_endpoint(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
+    if !matches!(sub.status.as_str(), "active" | "on_hold")
+        || sub.expire_at.is_some_and(|t| t <= Utc::now())
+        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
+    {
+        return Err(ApiError::NotFound("subscription not available".into()));
+    }
     let inbounds = state.db.list_inbounds().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let nodes = state.db.list_nodes().await.unwrap_or_default();
+    let nodes = state.db.list_nodes().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
 
@@ -374,7 +413,10 @@ pub async fn public_sub_endpoint(
             )
         }
     } else {
-        render_subscription(format, &host, None, &sub, &inbounds, &bindings)
+        let online = nodes
+            .iter()
+            .filter(|n| !n.is_local && n.status == "online" && !is_non_public_host(&n.address));
+        render_subscription(format, &host, None, &sub, &inbounds, online, &bindings)
     };
     let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
     let userinfo = format!(

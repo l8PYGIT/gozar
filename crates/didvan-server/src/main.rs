@@ -12,7 +12,7 @@ use didvan_server::accounting::{spawn_accounting_task, spawn_notification_dispat
 use didvan_server::auth::password;
 use didvan_server::build_router;
 use didvan_server::routes::system::{spawn_backup_scheduler, spawn_tls_renewal_task};
-use didvan_server::routes::zurvan::ensure_zurvan_config;
+use didvan_server::routes::zurvan::ensure_config_exists;
 use didvan_server::state::AppState;
 use didvan_server::telemetry::{EventBus, spawn_telemetry_tasks};
 
@@ -129,7 +129,6 @@ async fn main() {
     spawn_telemetry_tasks(events.clone(), zurvan.clone(), log_rx);
 
     let zurvan_shutdown = zurvan.clone();
-    spawn_zurvan_autostart(zurvan.clone());
 
     let state = AppState::new(
         db.clone(),
@@ -142,12 +141,8 @@ async fn main() {
     )
     .with_listen(args.listen);
 
-    spawn_accounting_task(
-        db.clone(),
-        zurvan,
-        events.clone(),
-        state.online_users_by_node.clone(),
-    );
+    spawn_zurvan_autostart(state.clone());
+    spawn_accounting_task(state.clone());
 
     spawn_notification_dispatcher(db.clone(), state.vault.clone(), events.clone());
     spawn_backup_scheduler(db, state.vault.clone(), events.clone());
@@ -224,11 +219,11 @@ async fn serve_https(
     let _ = zurvan.supervisor.stop().await;
 }
 
-fn spawn_zurvan_autostart(zurvan: ZurvanBridge) {
+fn spawn_zurvan_autostart(state: AppState) {
     tokio::spawn(async move {
-        if let Err(err) =
-            ensure_zurvan_config(zurvan.supervisor.config_path(), zurvan.api.base_url()).await
-        {
+        let _lock = state.config_lock.lock().await;
+        let zurvan = &state.zurvan;
+        if let Err(err) = ensure_config_exists(&state).await {
             warn!(error = %err, "failed to bootstrap zurvan config before auto-start");
             return;
         }

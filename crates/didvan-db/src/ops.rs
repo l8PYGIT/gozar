@@ -10,6 +10,15 @@ use uuid::Uuid;
 use crate::{Database, DbError, parse_dt, parse_uuid};
 
 impl Database {
+    pub async fn username_exists(&self, username: &str) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username=?)")
+                .bind(username)
+                .fetch_one(self.pool())
+                .await?,
+        )
+    }
+
     pub async fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
         let rows = sqlx::query(
             "SELECT id, username, email, status, traffic_limit_bytes, traffic_used_bytes, \
@@ -400,13 +409,14 @@ impl Database {
         inbound_ids: &[Uuid],
         credential_enc: &str,
     ) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
         sqlx::query("DELETE FROM user_inbounds WHERE user_id = ?1")
             .bind(user_id.to_string())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
         let now = Utc::now().to_rfc3339();
         let all_rows = sqlx::query("SELECT id FROM inbounds")
-            .fetch_all(self.pool())
+            .fetch_all(&mut *tx)
             .await?;
         for row in all_rows {
             let ib_str: String = row.try_get("id")?;
@@ -421,9 +431,10 @@ impl Database {
             .bind(credential_enc)
             .bind(enabled)
             .bind(&now)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -446,7 +457,7 @@ impl Database {
         let next_email = email.map(ToOwned::to_owned).or(existing.email);
         let next_status = status.unwrap_or(&existing.status);
         let next_limit = traffic_limit_bytes.unwrap_or(existing.traffic_limit_bytes);
-        let next_expire = expire_at.or(existing.expire_at).map(|dt| dt.to_rfc3339());
+        let next_expire = expire_at.map(|dt| dt.to_rfc3339());
         let next_ip_limit = ip_limit.unwrap_or(existing.ip_limit);
         let next_reset = reset_strategy.unwrap_or(&existing.reset_strategy);
         let next_token = new_sub_token.unwrap_or(&existing.sub_token);
@@ -707,8 +718,8 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn record_user_traffic_delta(
-        &self,
+    pub(crate) async fn record_user_traffic_delta(
+        conn: &mut sqlx::SqliteConnection,
         username: &str,
         bytes_up: u64,
         bytes_down: u64,
@@ -721,7 +732,7 @@ impl Database {
             "SELECT id, status, on_hold_duration_secs FROM users WHERE username = ?1 LIMIT 1",
         )
         .bind(username)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *conn)
         .await?;
         if let Some(hr) = hold_row {
             let st: String = hr.try_get("status")?;
@@ -731,14 +742,14 @@ impl Database {
                 let exp = hold_secs
                     .filter(|&s| s > 0)
                     .map(|s| (now + chrono::Duration::seconds(s)).to_rfc3339());
-                let _ = sqlx::query(
+                sqlx::query(
                     "UPDATE users SET status = 'active', expire_at = COALESCE(expire_at, ?1), updated_at = ?2 WHERE id = ?3",
                 )
                 .bind(exp.as_deref())
                 .bind(&now_str)
                 .bind(&id_s)
-                .execute(self.pool())
-                .await;
+                .execute(&mut *conn)
+                .await?;
             }
         }
 
@@ -748,7 +759,7 @@ impl Database {
         .bind(delta)
         .bind(&now_str)
         .bind(username)
-        .execute(self.pool())
+        .execute(&mut *conn)
         .await?;
 
         let hour_bucket = now.format("%Y-%m-%dT%H:00:00Z").to_string();
@@ -756,7 +767,7 @@ impl Database {
         let up_i = i64::try_from(bytes_up).unwrap_or(i64::MAX);
         let down_i = i64::try_from(bytes_down).unwrap_or(i64::MAX);
         for (res_name, bucket) in [("hourly", &hour_bucket), ("daily", &day_bucket)] {
-            let _ = sqlx::query(
+            sqlx::query(
                 "INSERT INTO traffic_rollups (entity_type, entity_id, bucket_ts, resolution, bytes_up, bytes_down) \
                  VALUES ('user', ?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(entity_type, entity_id, bucket_ts, resolution) DO UPDATE \
@@ -767,15 +778,15 @@ impl Database {
             .bind(res_name)
             .bind(up_i)
             .bind(down_i)
-            .execute(self.pool())
-            .await;
+            .execute(&mut *conn)
+            .await?;
         }
 
         let row = sqlx::query(
             "SELECT id, status, traffic_limit_bytes, traffic_used_bytes FROM users WHERE username = ?1",
         )
         .bind(username)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *conn)
         .await?;
 
         let Some(r) = row else {

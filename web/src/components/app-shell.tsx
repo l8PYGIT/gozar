@@ -315,12 +315,12 @@ export function AppShell({
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src={`${getBasePath()}/logo.png`}
-                alt="Didvan"
+                alt="گذر"
                 className="h-8 w-8 shrink-0 rounded-lg object-cover"
               />
               <div className="min-w-0">
                 <div className="text-sm font-semibold tracking-tight leading-none truncate">
-                  Didvan
+                  <a href="https://github.com/l8PYGIT/gozar" target="_blank" rel="noreferrer" title="Source Code">گذر</a>
                 </div>
               </div>
             </div>
@@ -383,7 +383,7 @@ export function AppShell({
               className="w-64 h-full bg-[#161616] border-e border-[#6E6E6E]/30 flex flex-col"
             >
               <div className="h-14 px-4 flex items-center justify-between border-b border-[#6E6E6E]/25">
-                <span className="text-sm font-semibold">Didvan</span>
+                <span className="text-sm font-semibold">گذر</span>
                 <Button variant="ghost" size="icon" onClick={() => setMobileMenuOpen(false)}>
                   <X className="h-4 w-4" />
                 </Button>

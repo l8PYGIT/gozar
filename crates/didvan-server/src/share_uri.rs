@@ -691,12 +691,13 @@ fn build_dnst_uri(
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn render_subscription(
+pub fn render_subscription<'a>(
     format: &str,
     panel_host: &str,
     node_address: Option<&str>,
     sub: &SubscriptionProfile,
     inbounds: &[InboundRecord],
+    nodes: impl Iterator<Item = &'a didvan_shared::NodeRecord>,
     bindings: &[UserInboundBinding],
 ) -> (&'static str, String) {
     let mut active_inbounds: Vec<&InboundRecord> = inbounds
@@ -847,117 +848,137 @@ pub fn render_subscription(
         "singbox" => {
             let mut outbounds = Vec::new();
             let mut tags = Vec::new();
-            for ib in &active_inbounds {
-                let proto = normalize_zurvan_protocol(&ib.protocol);
-                let host = resolve_share_host(ib, panel_host, node_address);
-                let settings: Value = serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
-                let tls: Value = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
-                let tr: Value = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
-                let security = detect_security(&tls);
-                let net = normalized_uri_network(&tr);
-                let sni = first_sni(&tls, host);
-                let fp = json_str(&tls, "fingerprint").unwrap_or("chrome");
+            let destinations =
+                std::iter::once((panel_host, node_address, String::new())).chain(nodes.map(|n| {
+                    (
+                        n.address.as_str(),
+                        Some(n.address.as_str()),
+                        format!("{} · ", n.name),
+                    )
+                }));
+            for (panel, node, prefix) in destinations {
+                for ib in &active_inbounds {
+                    let tag = format!("{prefix}{}", ib.tag);
+                    let proto = normalize_zurvan_protocol(&ib.protocol);
+                    let host = resolve_share_host(ib, panel, node);
+                    let settings: Value =
+                        serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
+                    let tls: Value = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
+                    let tr: Value = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
+                    let security = detect_security(&tls);
+                    let net = normalized_uri_network(&tr);
+                    let sni = first_sni(&tls, host);
+                    let fp = json_str(&tls, "fingerprint").unwrap_or("chrome");
 
-                let mut obj = serde_json::Map::new();
-                obj.insert("tag".to_owned(), Value::String(ib.tag.clone()));
-                obj.insert("type".to_owned(), Value::String(proto.to_owned()));
-                obj.insert("server".to_owned(), Value::String(host.to_owned()));
-                obj.insert("server_port".to_owned(), Value::Number(ib.port.into()));
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("tag".to_owned(), Value::String(tag.clone()));
+                    obj.insert("type".to_owned(), Value::String(proto.to_owned()));
+                    obj.insert("server".to_owned(), Value::String(host.to_owned()));
+                    obj.insert("server_port".to_owned(), Value::Number(ib.port.into()));
 
-                match proto {
-                    "vless" => {
-                        obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
-                        if let Some(flow) = json_str(&settings, "flow").filter(|f| *f != "none") {
-                            obj.insert("flow".to_owned(), Value::String(flow.to_owned()));
+                    match proto {
+                        "vless" => {
+                            obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
+                            if let Some(flow) = json_str(&settings, "flow").filter(|f| *f != "none")
+                            {
+                                obj.insert("flow".to_owned(), Value::String(flow.to_owned()));
+                            }
+                        }
+                        "vmess" => {
+                            obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
+                            obj.insert(
+                                "security".to_owned(),
+                                Value::String(
+                                    json_str(&settings, "security").unwrap_or("auto").to_owned(),
+                                ),
+                            );
+                        }
+                        "trojan" | "hysteria2" | "any-tls" => {
+                            obj.insert("password".to_owned(), Value::String(sub.sub_token.clone()));
+                        }
+                        "tuic" => {
+                            obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
+                            obj.insert("password".to_owned(), Value::String(sub.sub_token.clone()));
+                            obj.insert(
+                                "congestion_control".to_owned(),
+                                Value::String(
+                                    json_str(&settings, "congestion_control")
+                                        .unwrap_or("bbr")
+                                        .to_owned(),
+                                ),
+                            );
+                        }
+                        "shadowsocks" => {
+                            let method =
+                                json_str(&settings, "method").unwrap_or("2022-blake3-aes-128-gcm");
+                            let pw = if method.starts_with("2022-") {
+                                let upsk = derive_ss2022_user_psk(method, &sub.sub_token, &ib.tag);
+                                let ipsk = json_str(&settings, "password").unwrap_or("");
+                                if ipsk.is_empty() {
+                                    upsk
+                                } else {
+                                    format!("{ipsk}:{upsk}")
+                                }
+                            } else {
+                                sub.sub_token.clone()
+                            };
+                            obj.insert("method".to_owned(), Value::String(method.to_owned()));
+                            obj.insert("password".to_owned(), Value::String(pw));
+                        }
+                        _ => continue,
+                    }
+
+                    if security != "none" {
+                        let mut tls_obj = serde_json::Map::new();
+                        tls_obj.insert("enabled".to_owned(), Value::Bool(true));
+                        tls_obj.insert("server_name".to_owned(), Value::String(sni));
+                        tls_obj.insert(
+                            "utls".to_owned(),
+                            serde_json::json!({ "enabled": true, "fingerprint": fp }),
+                        );
+                        if security == "reality" {
+                            let sid = parse_csv_or_array(&tls, "short_ids", "short_id")
+                                .into_iter()
+                                .next()
+                                .unwrap_or_default();
+                            tls_obj.insert(
+                                "reality".to_owned(),
+                                serde_json::json!({
+                                    "enabled": true,
+                                    "public_key": json_str(&tls, "public_key").unwrap_or(""),
+                                    "short_id": sid,
+                                }),
+                            );
+                        }
+                        obj.insert("tls".to_owned(), Value::Object(tls_obj));
+                    }
+
+                    if matches!(proto, "vless" | "vmess" | "trojan") && net != "tcp" {
+                        let tr_obj = match net {
+                            "ws" => serde_json::json!({
+                                "type": "ws",
+                                "path": json_str(&tr, "path").unwrap_or("/"),
+                                "headers": json_str(&tr, "host").map_or_else(|| serde_json::json!({}), |h| serde_json::json!({ "Host": h })),
+                            }),
+                            "grpc" => serde_json::json!({
+                                "type": "grpc",
+                                "service_name": json_str(&tr, "service_name").unwrap_or("grpc"),
+                            }),
+                            "httpupgrade" => serde_json::json!({
+                                "type": "httpupgrade",
+                                "path": json_str(&tr, "path").unwrap_or("/"),
+                                "host": json_str(&tr, "host").unwrap_or(""),
+                            }),
+                            _ => Value::Null,
+                        };
+                        if !tr_obj.is_null() {
+                            obj.insert("transport".to_owned(), tr_obj);
                         }
                     }
-                    "vmess" => {
-                        obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
-                        obj.insert(
-                            "security".to_owned(),
-                            Value::String(json_str(&settings, "security").unwrap_or("auto").to_owned()),
-                        );
-                    }
-                    "trojan" | "hysteria2" | "any-tls" => {
-                        obj.insert("password".to_owned(), Value::String(sub.sub_token.clone()));
-                    }
-                    "tuic" => {
-                        obj.insert("uuid".to_owned(), Value::String(sub.id.to_string()));
-                        obj.insert("password".to_owned(), Value::String(sub.sub_token.clone()));
-                        obj.insert(
-                            "congestion_control".to_owned(),
-                            Value::String(
-                                json_str(&settings, "congestion_control")
-                                    .unwrap_or("bbr")
-                                    .to_owned(),
-                            ),
-                        );
-                    }
-                    "shadowsocks" => {
-                        let method = json_str(&settings, "method").unwrap_or("2022-blake3-aes-128-gcm");
-                        let pw = if method.starts_with("2022-") {
-                            let upsk = derive_ss2022_user_psk(method, &sub.sub_token, &ib.tag);
-                            let ipsk = json_str(&settings, "password").unwrap_or("");
-                            if ipsk.is_empty() { upsk } else { format!("{ipsk}:{upsk}") }
-                        } else {
-                            sub.sub_token.clone()
-                        };
-                        obj.insert("method".to_owned(), Value::String(method.to_owned()));
-                        obj.insert("password".to_owned(), Value::String(pw));
-                    }
-                    _ => continue,
-                }
 
-                if security != "none" {
-                    let mut tls_obj = serde_json::Map::new();
-                    tls_obj.insert("enabled".to_owned(), Value::Bool(true));
-                    tls_obj.insert("server_name".to_owned(), Value::String(sni));
-                    tls_obj.insert(
-                        "utls".to_owned(),
-                        serde_json::json!({ "enabled": true, "fingerprint": fp }),
-                    );
-                    if security == "reality" {
-                        let sid = parse_csv_or_array(&tls, "short_ids", "short_id")
-                            .into_iter()
-                            .next()
-                            .unwrap_or_default();
-                        tls_obj.insert(
-                            "reality".to_owned(),
-                            serde_json::json!({
-                                "enabled": true,
-                                "public_key": json_str(&tls, "public_key").unwrap_or(""),
-                                "short_id": sid,
-                            }),
-                        );
-                    }
-                    obj.insert("tls".to_owned(), Value::Object(tls_obj));
+                    tags.push(tag);
+                    outbounds.push(Value::Object(obj));
                 }
-
-                if matches!(proto, "vless" | "vmess" | "trojan") && net != "tcp" {
-                    let tr_obj = match net {
-                        "ws" => serde_json::json!({
-                            "type": "ws",
-                            "path": json_str(&tr, "path").unwrap_or("/"),
-                            "headers": json_str(&tr, "host").map_or_else(|| serde_json::json!({}), |h| serde_json::json!({ "Host": h })),
-                        }),
-                        "grpc" => serde_json::json!({
-                            "type": "grpc",
-                            "service_name": json_str(&tr, "service_name").unwrap_or("grpc"),
-                        }),
-                        "httpupgrade" => serde_json::json!({
-                            "type": "httpupgrade",
-                            "path": json_str(&tr, "path").unwrap_or("/"),
-                            "host": json_str(&tr, "host").unwrap_or(""),
-                        }),
-                        _ => Value::Null,
-                    };
-                    if !tr_obj.is_null() {
-                        obj.insert("transport".to_owned(), tr_obj);
-                    }
-                }
-
-                tags.push(ib.tag.clone());
-                outbounds.push(Value::Object(obj));
             }
             outbounds.push(serde_json::json!({ "tag": "proxy", "type": "selector", "outbounds": tags }));
             outbounds.push(serde_json::json!({ "tag": "direct", "type": "direct" }));

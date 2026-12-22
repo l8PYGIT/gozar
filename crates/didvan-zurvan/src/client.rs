@@ -15,12 +15,17 @@ pub enum ApiClientError {
     Status { status: u16, body: String },
     #[error("invalid auth token header")]
     InvalidToken,
+    #[error("invalid core configuration or API address")]
+    InvalidConfig,
+    #[error("core did not acknowledge the operation")]
+    NotApplied,
 }
 
 #[derive(Debug, Clone)]
 pub struct ZurvanApiClient {
     base_url: String,
     http: reqwest::Client,
+    token: Option<HeaderValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,7 +36,6 @@ struct ApiUsersEnvelope {
 
 #[derive(Debug, Deserialize)]
 struct ReloadEnvelope {
-    #[serde(default)]
     generation: u64,
 }
 
@@ -51,11 +55,13 @@ impl ZurvanApiClient {
         if let Some(token) = auth_token
             && !token.is_empty()
         {
-            let value = HeaderValue::from_str(&format!("Bearer {token}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| ApiClientError::InvalidToken)?;
+            value.set_sensitive(true);
             headers.insert(AUTHORIZATION, value);
         }
 
+        let token = headers.get(AUTHORIZATION).cloned();
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .timeout(Duration::from_secs(5))
@@ -64,7 +70,37 @@ impl ZurvanApiClient {
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             http,
+            token,
         })
+    }
+
+    pub fn local_config(&self, input: &str) -> Result<String, ApiClientError> {
+        let mut table = input
+            .parse::<toml::Table>()
+            .map_err(|_| ApiClientError::InvalidConfig)?;
+        let url = reqwest::Url::parse(&self.base_url).map_err(|_| ApiClientError::InvalidConfig)?;
+        let host = url.host().ok_or(ApiClientError::InvalidConfig)?;
+        let port = url
+            .port_or_known_default()
+            .ok_or(ApiClientError::InvalidConfig)?;
+        let api = table
+            .entry("api")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or(ApiClientError::InvalidConfig)?;
+        api.insert(
+            "rest_listen".into(),
+            toml::Value::String(format!("{host}:{port}")),
+        );
+        if let Some(value) = self.token.as_ref() {
+            let token = value
+                .to_str()
+                .map_err(|_| ApiClientError::InvalidToken)?
+                .strip_prefix("Bearer ")
+                .ok_or(ApiClientError::InvalidToken)?;
+            api.insert("secret".into(), toml::Value::String(token.into()));
+        }
+        toml::to_string(&table).map_err(|_| ApiClientError::InvalidConfig)
     }
 
     pub fn base_url(&self) -> &str {
@@ -86,7 +122,7 @@ impl ZurvanApiClient {
     }
 
     pub async fn trigger_reload(&self, config_toml: &str) -> Result<u64, ApiClientError> {
-        let url = format!("{}/api/v1/reload", self.base_url);
+        let url = format!("{}/api/v1/reconcile", self.base_url);
         let resp = self
             .http
             .post(&url)
@@ -102,10 +138,7 @@ impl ZurvanApiClient {
                 body,
             });
         }
-        let body = resp.text().await.unwrap_or_default();
-        let generation = serde_json::from_str::<ReloadEnvelope>(&body)
-            .map_or(1, |e| e.generation.max(1));
-        Ok(generation)
+        Ok(resp.json::<ReloadEnvelope>().await?.generation)
     }
 
     pub async fn list_users(&self) -> Result<Vec<ZurvanDynamicUser>, ApiClientError> {
@@ -140,12 +173,20 @@ impl ZurvanApiClient {
                 body,
             });
         }
+        let reply = resp.json::<serde_json::Value>().await?;
+        if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(ApiClientError::NotApplied);
+        }
         Ok(())
     }
 
     pub async fn remove_user(&self, id: &str) -> Result<(), ApiClientError> {
-        let url = format!("{}/api/v1/users/{id}", self.base_url);
-        let resp = self.http.delete(&url).send().await?;
+        let mut url = reqwest::Url::parse(&format!("{}/api/v1/users", self.base_url))
+            .map_err(|_| ApiClientError::InvalidConfig)?;
+        url.path_segments_mut()
+            .map_err(|()| ApiClientError::InvalidConfig)?
+            .push(id);
+        let resp = self.http.delete(url).send().await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -154,7 +195,27 @@ impl ZurvanApiClient {
                 body,
             });
         }
+        let reply = resp.json::<serde_json::Value>().await?;
+        if reply
+            .get("removed")
+            .and_then(serde_json::Value::as_bool)
+            .is_none()
+        {
+            return Err(ApiClientError::NotApplied);
+        }
         Ok(())
+    }
+
+    pub async fn snapshot(&self) -> Result<didvan_shared::TrafficSnapshot, ApiClientError> {
+        let url = format!("{}/api/v1/stats/snapshot", self.base_url);
+        Ok(self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
     }
 
     pub async fn query_stats(&self, reset: bool) -> Result<ZurvanStatsResponse, ApiClientError> {
@@ -162,19 +223,22 @@ impl ZurvanApiClient {
         let users_url = format!("{}/api/v1/stats/users{suffix}", self.base_url);
         let inbounds_url = format!("{}/api/v1/stats/inbounds{suffix}", self.base_url);
 
-        let users = match self.http.get(&users_url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                resp.json::<Vec<ZurvanTrafficStat>>().await.unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
-
-        let inbounds = match self.http.get(&inbounds_url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                resp.json::<Vec<ZurvanTrafficStat>>().await.unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        let users = self
+            .http
+            .get(users_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<ZurvanTrafficStat>>()
+            .await?;
+        let inbounds = self
+            .http
+            .get(inbounds_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<ZurvanTrafficStat>>()
+            .await?;
 
         Ok(ZurvanStatsResponse { users, inbounds })
     }
@@ -245,6 +309,10 @@ impl ZurvanApiClient {
                 status: status.as_u16(),
                 body,
             });
+        }
+        let reply = resp.json::<serde_json::Value>().await?;
+        if reply.get("killed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(ApiClientError::NotApplied);
         }
         Ok(())
     }

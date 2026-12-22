@@ -57,6 +57,37 @@ pub async fn list_users(
     Ok(Json(users))
 }
 
+fn exact_limit(gb: Option<u64>, bytes: Option<u64>) -> Result<Option<i64>, ApiError> {
+    let bad = || ApiError::BadRequest("specify one valid traffic limit in GiB or bytes".into());
+    let value = match (gb, bytes) {
+        (Some(_), Some(_)) => return Err(bad()),
+        (Some(g), None) => g.checked_mul(1 << 30).ok_or_else(bad)?,
+        (None, Some(b)) => b,
+        _ => return Ok(None),
+    };
+    Ok(Some(i64::try_from(value).map_err(|_| bad())?))
+}
+
+fn expiry(
+    days: Option<u32>,
+    at: Option<chrono::DateTime<Utc>>,
+) -> Result<Option<chrono::DateTime<Utc>>, ApiError> {
+    let bad = || ApiError::BadRequest("specify one valid future expiry".into());
+    if let Some(at) = at {
+        if days.is_some() || at <= Utc::now() {
+            return Err(bad());
+        }
+        return Ok(Some(at));
+    }
+    days.filter(|d| *d > 0)
+        .map(|d| {
+            Utc::now()
+                .checked_add_signed(Duration::try_days(i64::from(d)).ok_or_else(bad)?)
+                .ok_or_else(bad)
+        })
+        .transpose()
+}
+
 pub async fn create_user(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -64,13 +95,21 @@ pub async fn create_user(
 ) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
     auth.require_role(AdminRole::Reseller)?;
     let username = req.username.trim();
-    if username.len() < 2 || username.len() > 64 {
+    if username.len() < 2
+        || username.len() > 64
+        || username == ".."
+        || username.chars().any(char::is_control)
+    {
         return Err(ApiError::BadRequest(
             "username must be between 2 and 64 characters".to_owned(),
         ));
     }
-    let limit_bytes = i64::try_from(req.traffic_limit_gb.saturating_mul(1024 * 1024 * 1024))
-        .unwrap_or(i64::MAX);
+    let limit_bytes = exact_limit(req.traffic_limit_gb, req.traffic_limit_bytes)?
+        .ok_or_else(|| ApiError::BadRequest("traffic limit required".into()))?;
+    let _lock = state.config_lock.lock().await;
+    if state.db.username_exists(username).await? {
+        return Err(ApiError::Conflict("username already exists".into()));
+    }
     if auth.admin.role == AdminRole::Reseller
         && let Some(quota) = state.db.get_reseller_quota(auth.admin.id).await?
     {
@@ -89,15 +128,20 @@ pub async fn create_user(
             )));
         }
     }
-    let (status, expire_at, on_hold_secs) = if let Some(hold_days) = req.on_hold_days.filter(|&d| d > 0) {
+    let (status, expire_at, on_hold_secs) = if let Some(hold_days) =
+        req.on_hold_days.filter(|&d| d > 0)
+    {
+        if req.expire_at.is_some() || req.expire_days.unwrap_or(0) > 0 || hold_days > 3_650_000 {
+            return Err(ApiError::BadRequest(
+                "invalid on-hold duration or conflicting expiry".into(),
+            ));
+        }
         ("on_hold", None, Some(i64::from(hold_days) * 86_400))
     } else {
-        let exp = req
-            .expire_days
-            .filter(|&d| d > 0)
-            .map(|d| Utc::now() + Duration::days(i64::from(d)));
-        ("active", exp, None)
+        ("active", expiry(req.expire_days, req.expire_at)?, None)
     };
+    state.zurvan.api.health().await?;
+    crate::sync::drain_revocations(&state).await?;
     let token = password::generate_token();
 
     let mut created = state
@@ -105,7 +149,7 @@ pub async fn create_user(
         .create_user(
             username,
             req.email.as_deref(),
-            status,
+            "disabled",
             limit_bytes,
             expire_at,
             on_hold_secs,
@@ -115,25 +159,35 @@ pub async fn create_user(
             Some(auth.admin.id),
         )
         .await?;
-    let mut effective_inbounds = req.inbound_ids.clone();
-    if !req.group_ids.is_empty() {
-        let _ = state.db.replace_user_groups(created.id, &req.group_ids).await;
-        if let Ok(group_ibs) = state.db.list_inbound_ids_for_groups(&req.group_ids).await {
-            for ib_id in group_ibs {
-                if !effective_inbounds.contains(&ib_id) {
-                    effective_inbounds.push(ib_id);
-                }
-            }
+    let result = async {
+        let mut effective = req.inbound_ids.clone();
+        if !req.group_ids.is_empty() {
+            state
+                .db
+                .replace_user_groups(created.id, &req.group_ids)
+                .await?;
+            effective.extend(state.db.list_inbound_ids_for_groups(&req.group_ids).await?);
+            created.group_ids = state.db.list_user_group_ids(created.id).await?;
         }
-        created.group_ids = state.db.list_user_group_ids(created.id).await.unwrap_or_default();
+        if !effective.is_empty() || !req.group_ids.is_empty() {
+            let enc = state
+                .vault
+                .encrypt(&created.id.to_string())
+                .map_err(didvan_db::DbError::from)?;
+            state
+                .db
+                .replace_user_inbounds(created.id, &effective, &enc)
+                .await?;
+        }
+        state.db.update_user_status(created.id, status).await?;
+        status.clone_into(&mut created.status);
+        sync_user_live_add(&state, created.id).await
     }
-    if let Ok(cred_enc) = state.vault.encrypt(&created.id.to_string()) {
-        let _ = state
-            .db
-            .replace_user_inbounds(created.id, &effective_inbounds, &cred_enc)
-            .await;
+    .await;
+    if let Err(err) = result {
+        crate::sync::rollback_creation(&state, created.id, username).await?;
+        return Err(err);
     }
-    sync_user_live_add(&state, created.id).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -143,8 +197,12 @@ pub async fn bulk_user_action(
     Json(req): Json<BulkUserActionRequest>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
+    let _lock = state.config_lock.lock().await;
     for id in req.ids {
         let user_opt = state.db.get_user_by_id(id).await?;
+        if user_opt.is_none() {
+            return Err(ApiError::NotFound("user not found".into()));
+        }
         if auth.admin.role == AdminRole::Reseller
             && user_opt.as_ref().and_then(|u| u.owner_admin_id) != Some(auth.admin.id)
         {
@@ -153,21 +211,28 @@ pub async fn bulk_user_action(
         match req.action.as_str() {
             "enable" => {
                 let _ = state.db.update_user_status(id, "active").await?;
-                sync_user_live_add(&state, id).await;
+                if let Err(err) = sync_user_live_add(&state, id).await {
+                    state.db.update_user_status(id, "disabled").await?;
+                    crate::sync::drain_revocations(&state).await?;
+                    return Err(err);
+                }
             }
             "disable" => {
                 let _ = state.db.update_user_status(id, "disabled").await?;
                 if let Some(u) = user_opt {
-                    sync_user_live_remove(&state, &u.username).await;
+                    sync_user_live_remove(&state, &u.username).await?;
                 }
             }
             "reset_traffic" => {
-                let _ = state.db.reset_user_traffic(id).await?;
+                state.db.reset_user_traffic(id).await?;
+                if user_opt.is_some_and(|u| u.status == "limited") {
+                    sync_user_live_add(&state, id).await?;
+                }
             }
             "delete" => {
                 let _ = state.db.delete_subscription(id).await?;
                 if let Some(u) = user_opt {
-                    sync_user_live_remove(&state, &u.username).await;
+                    sync_user_live_remove(&state, &u.username).await?;
                 }
             }
             other => {
@@ -528,62 +593,19 @@ pub async fn agent_traffic_report(
     Json(req): Json<AgentTrafficReportRequest>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Admin)?;
-    let mut node_up: u64 = 0;
-    let mut node_down: u64 = 0;
-    for item in req.users {
-        node_up = node_up.saturating_add(item.bytes_up);
-        node_down = node_down.saturating_add(item.bytes_down);
-        if item.bytes_up == 0 && item.bytes_down == 0 {
-            continue;
-        }
-        if let Ok(Some((user_id, status, limit, used))) = state
+    let disabled = {
+        let _lock = state.config_lock.lock().await;
+        let disabled = state
             .db
-            .record_user_traffic_delta(&item.name, item.bytes_up, item.bytes_down)
-            .await
-            && status == "active"
-            && limit > 0
-            && used >= limit
-        {
-            let _ = state.db.update_user_status(user_id, "limited").await;
-            let _ = state.zurvan.api.remove_user(&item.name).await;
-            state.events.publish_alert(
-                AlertSeverity::Warning,
-                "Quota Exceeded",
-                format!(
-                    "User '{}' reached traffic cap via node '{}' and was suspended",
-                    item.name, req.node_name
-                ),
-            );
+            .apply_snapshot(Some(&req.node_name), &req.snapshot)
+            .await?;
+        if let Err(err) = crate::sync::drain_revocations(&state).await {
+            tracing::warn!(%err, "local revocation queued after remote accounting");
         }
-    }
-    if node_up > 0 || node_down > 0 {
-        let _ = state
-            .db
-            .record_node_traffic_delta(&req.node_name, node_up, node_down)
-            .await;
-    }
-    for item in req.inbounds {
-        if item.bytes_up == 0 && item.bytes_down == 0 {
-            continue;
-        }
-        if let Ok(Some((inbound_id, is_enabled, limit, used))) = state
-            .db
-            .record_inbound_traffic_delta(&item.name, item.bytes_up, item.bytes_down)
-            .await
-            && is_enabled
-            && limit > 0
-            && used >= limit
-        {
-            let _ = state.db.set_inbound_enabled(inbound_id, false).await;
-            state.events.publish_alert(
-                AlertSeverity::Warning,
-                "Inbound Traffic Cap Reached",
-                format!(
-                    "Inbound '{}' reached its total flow cap via node '{}' and was disabled",
-                    item.name, req.node_name
-                ),
-            );
-        }
+        disabled
+    };
+    if !disabled.is_empty() {
+        crate::sync::auto_sync_zurvan(&state, None, "Remote inbound quota").await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -791,6 +813,79 @@ pub async fn nftables_preview(
     Ok(Json(NftablesPreviewResponse { script, port_count }))
 }
 
+async fn update_bindings(
+    state: &AppState,
+    updated: &mut UserRecord,
+    req: &UpdateUserRequest,
+) -> Result<(), ApiError> {
+    let previous_groups = if req.group_ids.is_some() {
+        state.db.list_user_group_ids(updated.id).await?
+    } else {
+        Vec::new()
+    };
+    let old_inbounds = if req.group_ids.is_some() {
+        state
+            .db
+            .list_inbound_ids_for_groups(&previous_groups)
+            .await?
+    } else {
+        Vec::new()
+    };
+
+    if let Some(ref group_ids) = req.group_ids {
+        state.db.replace_user_groups(updated.id, group_ids).await?;
+    }
+    updated.group_ids = state.db.list_user_group_ids(updated.id).await?;
+
+    if let Some(ref inbound_ids) = req.inbound_ids {
+        let cred_enc = state
+            .vault
+            .encrypt(&updated.id.to_string())
+            .map_err(didvan_db::DbError::from)?;
+        let mut effective = inbound_ids.clone();
+        {
+            let group_ibs = state
+                .db
+                .list_inbound_ids_for_groups(&updated.group_ids)
+                .await?;
+            for ib_id in group_ibs {
+                if !effective.contains(&ib_id) {
+                    effective.push(ib_id);
+                }
+            }
+        }
+        state
+            .db
+            .replace_user_inbounds(updated.id, &effective, &cred_enc)
+            .await?;
+    } else if req.group_ids.is_some() {
+        let cred_enc = state
+            .vault
+            .encrypt(&updated.id.to_string())
+            .map_err(didvan_db::DbError::from)?;
+        let next_group_ibs = state
+            .db
+            .list_inbound_ids_for_groups(&updated.group_ids)
+            .await?;
+        let to_add: Vec<Uuid> = next_group_ibs
+            .iter()
+            .copied()
+            .filter(|ib| !old_inbounds.contains(ib))
+            .collect();
+        let to_remove: Vec<Uuid> = old_inbounds
+            .iter()
+            .copied()
+            .filter(|ib| !next_group_ibs.contains(ib))
+            .collect();
+        state
+            .db
+            .sync_user_group_inbounds(updated.id, &cred_enc, &to_add, &to_remove)
+            .await?;
+    }
+
+    Ok(())
+}
+
 pub async fn update_user(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -798,6 +893,7 @@ pub async fn update_user(
     Json(req): Json<UpdateUserRequest>,
 ) -> Result<Json<UserRecord>, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
+    let _lock = state.config_lock.lock().await;
     let existing = state
         .db
         .get_user_by_id(id)
@@ -806,9 +902,7 @@ pub async fn update_user(
     if auth.admin.role == AdminRole::Reseller && existing.owner_admin_id != Some(auth.admin.id) {
         return Err(ApiError::Forbidden("resellers can only update their own users".to_owned()));
     }
-    let limit_bytes = req
-        .traffic_limit_gb
-        .map(|gb| i64::try_from(gb.saturating_mul(1024 * 1024 * 1024)).unwrap_or(i64::MAX));
+    let limit_bytes = exact_limit(req.traffic_limit_gb, req.traffic_limit_bytes)?;
     if auth.admin.role == AdminRole::Reseller
         && let Some(new_limit) = limit_bytes
         && let Some(quota) = state.db.get_reseller_quota(auth.admin.id).await?
@@ -825,10 +919,23 @@ pub async fn update_user(
             )));
         }
     }
-    let expire_at = req
-        .expire_days
-        .filter(|&d| d > 0)
-        .map(|d| Utc::now() + Duration::days(i64::from(d)));
+    if req
+        .status
+        .as_deref()
+        .is_some_and(|s| !matches!(s, "on_hold" | "active" | "disabled" | "expired" | "limited"))
+    {
+        return Err(ApiError::BadRequest("invalid user status".into()));
+    }
+    let expire_at = if req.clear_expiry.unwrap_or(false) {
+        if req.expire_at.is_some() || req.expire_days.is_some() {
+            return Err(ApiError::BadRequest(
+                "conflicting expiry instructions".into(),
+            ));
+        }
+        None
+    } else {
+        expiry(req.expire_days, req.expire_at)?.or(existing.expire_at)
+    };
     let new_token = if req.rotate_token.unwrap_or(false) {
         Some(password::generate_token())
     } else {
@@ -850,66 +957,39 @@ pub async fn update_user(
         .await?
         .ok_or_else(|| ApiError::NotFound("user not found".to_owned()))?;
 
-    let prev_group_ids = if req.group_ids.is_some() {
-        state.db.list_user_group_ids(updated.id).await.unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let prev_group_ibs = if req.group_ids.is_some() {
-        state.db.list_inbound_ids_for_groups(&prev_group_ids).await.unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    update_bindings(&state, &mut updated, &req).await?;
 
-    if let Some(ref group_ids) = req.group_ids {
-        let _ = state.db.replace_user_groups(updated.id, group_ids).await;
-        updated.group_ids = state.db.list_user_group_ids(updated.id).await.unwrap_or_default();
-    } else {
-        updated.group_ids = state.db.list_user_group_ids(updated.id).await.unwrap_or_default();
-    }
-
-    if let Some(ref inbound_ids) = req.inbound_ids
-        && let Ok(cred_enc) = state.vault.encrypt(&updated.id.to_string())
-    {
-        let mut effective = inbound_ids.clone();
-        if let Ok(group_ibs) = state.db.list_inbound_ids_for_groups(&updated.group_ids).await {
-            for ib_id in group_ibs {
-                if !effective.contains(&ib_id) {
-                    effective.push(ib_id);
-                }
-            }
-        }
-        let _ = state
-            .db
-            .replace_user_inbounds(updated.id, &effective, &cred_enc)
-            .await;
-    } else if req.group_ids.is_some()
-        && let Ok(cred_enc) = state.vault.encrypt(&updated.id.to_string())
-    {
-        let next_group_ibs = state
-            .db
-            .list_inbound_ids_for_groups(&updated.group_ids)
-            .await
-            .unwrap_or_default();
-        let to_add: Vec<Uuid> = next_group_ibs
-            .iter()
-            .copied()
-            .filter(|ib| !prev_group_ibs.contains(ib))
-            .collect();
-        let to_remove: Vec<Uuid> = prev_group_ibs
-            .iter()
-            .copied()
-            .filter(|ib| !next_group_ibs.contains(ib))
-            .collect();
-        let _ = state
-            .db
-            .sync_user_group_inbounds(updated.id, &cred_enc, &to_add, &to_remove)
-            .await;
-    }
-
-    sync_user_live_remove(&state, &updated.username).await;
     if matches!(updated.status.as_str(), "active" | "on_hold") {
-        sync_user_live_add(&state, updated.id).await;
+        if updated.expire_at.is_some_and(|t| t <= Utc::now()) {
+            updated.status = "expired".into();
+        } else if updated.traffic_limit_bytes > 0
+            && updated.traffic_used_bytes >= updated.traffic_limit_bytes
+        {
+            updated.status = "limited".into();
+        }
+    }
+    if !matches!(updated.status.as_str(), "active" | "on_hold") {
+        state
+            .db
+            .update_user_status(updated.id, &updated.status)
+            .await?;
+        sync_user_live_remove(&state, &updated.username).await?;
+    } else if req.inbound_ids.is_some()
+        || req.group_ids.is_some()
+        || new_token.is_some()
+        || !matches!(existing.status.as_str(), "active" | "on_hold")
+        || existing.expire_at.is_some_and(|t| t <= Utc::now())
+        || (existing.traffic_limit_bytes > 0
+            && existing.traffic_used_bytes >= existing.traffic_limit_bytes)
+    {
+        state.zurvan.api.remove_user(&updated.username).await?;
+        if let Err(err) = sync_user_live_add(&state, updated.id).await {
+            state.db.update_user_status(updated.id, "disabled").await?;
+            crate::sync::drain_revocations(&state).await?;
+            return Err(err);
+        }
+    } else {
+        crate::sync::persist_users(&state).await?;
     }
 
     Ok(Json(updated))
@@ -962,6 +1042,7 @@ pub async fn agent_sync(
     auth: AuthContext,
 ) -> Result<Json<AgentSyncResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
     let config_toml = synthesize_current_config(&state).await?;
     let config_hash = password::sha256_hex(&config_toml);
     Ok(Json(AgentSyncResponse {

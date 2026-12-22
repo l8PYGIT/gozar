@@ -10,8 +10,11 @@ use uuid::Uuid;
 use crate::auth::rate_limit::RateLimiter;
 use crate::telemetry::EventBus;
 
+type OnlineUsers = Arc<DashMap<String, (Instant, std::collections::BTreeMap<String, usize>)>>;
+
 #[derive(Debug, Clone)]
 pub struct AppState {
+    pub config_lock: Arc<tokio::sync::Mutex<()>>,
     pub db: Database,
     pub vault: Arc<SecretVault>,
     pub zurvan: ZurvanBridge,
@@ -24,7 +27,7 @@ pub struct AppState {
     pub listen_port: u16,
     pub acme_challenges: Arc<DashMap<String, String>>,
     pub passkey_challenges: Arc<DashMap<String, (Option<Uuid>, Instant)>>,
-    pub online_users_by_node: Arc<DashMap<String, (Instant, std::collections::BTreeMap<String, usize>)>>,
+    pub online_users_by_node: OnlineUsers,
 }
 
 impl AppState {
@@ -38,6 +41,7 @@ impl AppState {
         secure_cookies: bool,
     ) -> Self {
         Self {
+            config_lock: Arc::default(),
             db,
             vault: Arc::new(vault),
             zurvan,

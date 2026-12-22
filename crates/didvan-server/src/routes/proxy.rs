@@ -49,12 +49,12 @@ pub async fn create_inbound(
     ensure_inbound_tls_files(&mut req).await?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_inbound(node_id, &req).await?;
-    let _ = auto_sync_zurvan(
+    auto_sync_zurvan(
         &state,
         Some(auth.admin.id),
         &format!("Inbound created: {}", created.tag),
     )
-    .await;
+    .await?;
     state.events.publish_alert(
         AlertSeverity::Info,
         "Inbound Created",
@@ -81,12 +81,12 @@ pub async fn update_inbound(
     if !updated {
         return Err(ApiError::NotFound("inbound not found".to_owned()));
     }
-    let _ = auto_sync_zurvan(
+    auto_sync_zurvan(
         &state,
         Some(auth.admin.id),
         &format!("Inbound updated: {}", req.tag),
     )
-    .await;
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -301,7 +301,7 @@ pub async fn delete_inbound(
     if !state.db.delete_inbound(id).await? {
         return Err(ApiError::NotFound("inbound not found".to_owned()));
     }
-    let _ = auto_sync_zurvan(&state, Some(auth.admin.id), "Inbound deleted").await;
+    auto_sync_zurvan(&state, Some(auth.admin.id), "Inbound deleted").await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -633,8 +633,19 @@ pub async fn create_inbound_group(
                     .await;
             }
         }
-        let _ = auto_sync_zurvan(&state, Some(auth.admin.id), &format!("group created: {}", created.name)).await;
-        if let Some(fresh) = state.db.list_inbound_groups().await?.into_iter().find(|g| g.id == created.id) {
+        auto_sync_zurvan(
+            &state,
+            Some(auth.admin.id),
+            &format!("group created: {}", created.name),
+        )
+        .await?;
+        if let Some(fresh) = state
+            .db
+            .list_inbound_groups()
+            .await?
+            .into_iter()
+            .find(|g| g.id == created.id)
+        {
             created = fresh;
         }
     }
@@ -705,7 +716,12 @@ pub async fn update_inbound_group(
     }
 
     if !affected_users.is_empty() {
-        let _ = auto_sync_zurvan(&state, Some(auth.admin.id), &format!("group updated: {}", updated.name)).await;
+        auto_sync_zurvan(
+            &state,
+            Some(auth.admin.id),
+            &format!("group updated: {}", updated.name),
+        )
+        .await?;
     }
 
     if let Some(fresh) = state.db.list_inbound_groups().await?.into_iter().find(|g| g.id == id) {
@@ -749,7 +765,12 @@ pub async fn set_inbound_group_users(
         }
     }
 
-    let _ = auto_sync_zurvan(&state, Some(auth.admin.id), &format!("group clients updated: {}", prev.name)).await;
+    auto_sync_zurvan(
+        &state,
+        Some(auth.admin.id),
+        &format!("group clients updated: {}", prev.name),
+    )
+    .await?;
     let fresh = state
         .db
         .list_inbound_groups()
@@ -783,7 +804,12 @@ pub async fn delete_inbound_group(
         }
     }
     if !prev.user_ids.is_empty() {
-        let _ = auto_sync_zurvan(&state, Some(auth.admin.id), &format!("group deleted: {}", prev.name)).await;
+        auto_sync_zurvan(
+            &state,
+            Some(auth.admin.id),
+            &format!("group deleted: {}", prev.name),
+        )
+        .await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

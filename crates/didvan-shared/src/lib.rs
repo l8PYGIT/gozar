@@ -696,9 +696,11 @@ pub struct UserRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CreateUserRequest {
+    pub expire_at: Option<DateTime<Utc>>,
+    pub traffic_limit_bytes: Option<u64>,
     pub username: String,
     pub email: Option<String>,
-    pub traffic_limit_gb: u64,
+    pub traffic_limit_gb: Option<u64>,
     pub expire_days: Option<u32>,
     pub on_hold_days: Option<u32>,
     pub ip_limit: i32,
@@ -712,6 +714,9 @@ pub struct CreateUserRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UpdateUserRequest {
+    pub expire_at: Option<DateTime<Utc>>,
+    pub clear_expiry: Option<bool>,
+    pub traffic_limit_bytes: Option<u64>,
     pub email: Option<String>,
     pub status: Option<String>,
     pub traffic_limit_gb: Option<u64>,
@@ -927,6 +932,13 @@ pub struct AgentTrafficDelta {
 #[ts(export)]
 pub struct AgentTrafficReportRequest {
     pub node_name: String,
+    pub snapshot: TrafficSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TrafficSnapshot {
+    pub runtime_id: Uuid,
     #[serde(default)]
     pub users: Vec<AgentTrafficDelta>,
     #[serde(default)]

@@ -1,24 +1,35 @@
 use std::time::Duration;
 
 use clap::Parser;
-use didvan_shared::{
-    AgentHeartbeatRequest, AgentSyncResponse, AgentTrafficDelta, AgentTrafficReportRequest,
-    ZurvanStatsResponse,
-};
+use didvan_shared::{AgentHeartbeatRequest, AgentSyncResponse, AgentTrafficReportRequest};
 use sysinfo::System;
 use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
-#[command(name = "didvan-agent", version, about = "Didvan edge node daemon for Zurvan Core")]
+#[command(
+    name = "didvan-agent",
+    version,
+    about = "Didvan edge node daemon for Zurvan Core"
+)]
 struct AgentArgs {
-    #[arg(long, env = "DIDVAN_CONTROLLER_URL", default_value = "http://127.0.0.1:8443")]
+    #[arg(
+        long,
+        env = "DIDVAN_CONTROLLER_URL",
+        default_value = "http://127.0.0.1:8443"
+    )]
     controller_url: String,
     #[arg(long, env = "DIDVAN_NODE_NAME", default_value = "edge-node")]
     node_name: String,
     #[arg(long, env = "DIDVAN_API_KEY")]
     api_key: Option<String>,
-    #[arg(long, env = "DIDVAN_ZURVAN_API_URL", default_value = "http://127.0.0.1:9090")]
+    #[arg(
+        long,
+        env = "DIDVAN_ZURVAN_API_URL",
+        default_value = "http://127.0.0.1:9090"
+    )]
     zurvan_api_url: String,
+    #[arg(long, env = "DIDVAN_ZURVAN_TOKEN")]
+    zurvan_token: Option<String>,
     #[arg(long, env = "DIDVAN_ZURVAN_CONFIG", default_value = "./zurvan.toml")]
     zurvan_config_path: String,
     #[arg(long, env = "DIDVAN_HEARTBEAT_SECS", default_value_t = 15)]
@@ -39,12 +50,17 @@ async fn main() {
     let base = args.controller_url.trim_end_matches('/');
     let heartbeat_url = format!("{base}/api/v1/agent/heartbeat");
     let sync_url = format!("{base}/api/v1/agent/sync");
-    let traffic_url = format!("{base}/api/v1/agent/traffic");
-    let zurvan_base = args.zurvan_api_url.trim_end_matches('/');
-    let zurvan_reload_url = format!("{zurvan_base}/api/v1/reload");
-    let zurvan_health_url = format!("{zurvan_base}/health");
-    let zurvan_stats_url = format!("{zurvan_base}/api/v1/stats?reset=true");
-
+    let traffic_url = format!("{base}/api/v1/agent/traffic/snapshot");
+    let core = match didvan_zurvan::ZurvanApiClient::new(
+        &args.zurvan_api_url,
+        args.zurvan_token.as_deref(),
+    ) {
+        Ok(api) => api,
+        Err(err) => {
+            tracing::error!(%err, "invalid local API configuration");
+            std::process::exit(1);
+        }
+    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .build()
@@ -60,24 +76,12 @@ async fn main() {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
 
-        let (active_connections, online_users) = match client.get(&zurvan_health_url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(v) = resp.json::<serde_json::Value>().await {
-                    let ac = v
-                        .get("active_connections")
-                        .and_then(|n| n.as_u64())
-                        .and_then(|n| usize::try_from(n).ok())
-                        .unwrap_or(0);
-                    let ou = v
-                        .get("online_users")
-                        .and_then(|m| serde_json::from_value::<std::collections::BTreeMap<String, usize>>(m.clone()).ok())
-                        .unwrap_or_default();
-                    (ac, ou)
-                } else {
-                    (0, std::collections::BTreeMap::new())
-                }
+        let (active_connections, online_users) = match core.health().await {
+            Ok(health) => (health.active_connections, health.online_users),
+            Err(err) => {
+                warn!(%err, "local core unavailable");
+                (0, std::collections::BTreeMap::new())
             }
-            _ => (0, std::collections::BTreeMap::new()),
         };
 
         let payload = AgentHeartbeatRequest {
@@ -91,48 +95,33 @@ async fn main() {
         if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
             req = req.bearer_auth(key.trim());
         }
-        if let Err(err) = req.send().await {
+        if let Err(err) = req
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+        {
             warn!(error = %err, "controller heartbeat failed; retrying next interval");
         }
 
-        if let Ok(resp) = client.get(&zurvan_stats_url).send().await
-            && resp.status().is_success()
-            && let Ok(stats) = resp.json::<ZurvanStatsResponse>().await
-        {
-            let users: Vec<AgentTrafficDelta> = stats
-                .users
-                .into_iter()
-                .filter(|u| u.bytes_up > 0 || u.bytes_down > 0)
-                .map(|u| AgentTrafficDelta {
-                    name: u.name,
-                    bytes_up: u.bytes_up,
-                    bytes_down: u.bytes_down,
-                })
-                .collect();
-            let inbounds: Vec<AgentTrafficDelta> = stats
-                .inbounds
-                .into_iter()
-                .filter(|i| i.bytes_up > 0 || i.bytes_down > 0)
-                .map(|i| AgentTrafficDelta {
-                    name: i.name,
-                    bytes_up: i.bytes_up,
-                    bytes_down: i.bytes_down,
-                })
-                .collect();
-            if !users.is_empty() || !inbounds.is_empty() {
+        match core.snapshot().await {
+            Ok(snapshot) => {
                 let report = AgentTrafficReportRequest {
                     node_name: args.node_name.clone(),
-                    users,
-                    inbounds,
+                    snapshot,
                 };
-                let mut tr_req = client.post(&traffic_url).json(&report);
+                let mut request = client.post(&traffic_url).json(&report);
                 if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
-                    tr_req = tr_req.bearer_auth(key.trim());
+                    request = request.bearer_auth(key.trim());
                 }
-                if let Err(err) = tr_req.send().await {
-                    warn!(error = %err, "failed to report traffic deltas to controller");
+                if let Err(err) = request
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                {
+                    warn!(%err, "snapshot rejected, next report will include unacknowledged usage");
                 }
             }
+            Err(err) => warn!(%err, "cannot read cumulative traffic snapshot"),
         }
 
         let mut sync_req = client.get(&sync_url);
@@ -144,20 +133,32 @@ async fn main() {
             && let Ok(sync_data) = resp.json::<AgentSyncResponse>().await
             && sync_data.config_hash != last_hash
         {
-            let tmp_path = format!("{}.tmp", args.zurvan_config_path);
-            if tokio::fs::write(&tmp_path, &sync_data.config_toml).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp_path, &args.zurvan_config_path).await;
+            let path = std::path::Path::new(&args.zurvan_config_path);
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let result = async {
+                use std::io::Write;
+                let config = core
+                    .local_config(&sync_data.config_toml)
+                    .map_err(std::io::Error::other)?;
+                let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                file.write_all(config.as_bytes())?;
+                file.as_file().sync_all()?;
+                core.trigger_reload(&config)
+                    .await
+                    .map_err(std::io::Error::other)?;
+                file.persist(path).map_err(|e| e.error)?;
+                Ok::<_, std::io::Error>(())
             }
-            if let Ok(r) = client
-                .post(&zurvan_reload_url)
-                .header("content-type", "text/plain; charset=utf-8")
-                .body(sync_data.config_toml)
-                .send()
-                .await
-                && r.status().is_success()
-            {
-                info!(hash = %sync_data.config_hash, "synced and hot-reloaded local Zurvan Core");
-                last_hash = sync_data.config_hash;
+            .await;
+            match result {
+                Ok(()) => {
+                    info!(hash = %sync_data.config_hash, "core configuration applied");
+                    last_hash = sync_data.config_hash;
+                }
+                Err(err) => warn!(%err, "configuration sync failed, will retry"),
             }
         }
     }

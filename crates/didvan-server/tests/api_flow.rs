@@ -17,10 +17,40 @@ async fn test_app() -> axum::Router {
     };
     let vault = SecretVault::generate_random();
     let (log_tx, _log_rx) = broadcast::channel(32);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|_| unreachable!());
+    let addr = listener.local_addr().unwrap_or_else(|_| unreachable!());
+    let stub = axum::Router::new()
+        .route(
+            "/health",
+            axum::routing::get(|| async {
+                axum::Json(
+                    serde_json::json!({"status":"ok","version":"test","generation":1,
+                "active_connections":0,"dynamic_users":0,"uptime_secs":0}),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/reconcile",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({"ok":true,"generation":2}))
+            }),
+        )
+        .route(
+            "/api/v1/users",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({"ok":true})) }),
+        );
+    let dir = tempfile::tempdir().unwrap_or_else(|_| unreachable!());
+    let config = dir.path().join("test.toml");
+    tokio::spawn(async move {
+        let _dir = dir;
+        let _ = axum::serve(listener, stub).await;
+    });
     let Ok(zurvan) = ZurvanBridge::new(
         "/nonexistent/zurvan",
-        "/tmp/didvan-test-config.toml",
-        "http://127.0.0.1:19998",
+        config.to_string_lossy(),
+        format!("http://{addr}"),
         None,
         log_tx,
     ) else {
@@ -321,6 +351,15 @@ async fn phases_15_to_24_users_fleet_route_trace_firewall_and_metrics() {
     let login_res: LoginResponse =
         serde_json::from_slice(&setup_bytes).unwrap_or_else(|_| unreachable!());
 
+    let inbound = app.clone().oneshot(
+        Request::builder().method(Method::POST).uri("/api/v1/inbounds")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie)
+            .header("x-csrf-token", &login_res.csrf_token)
+            .body(Body::from(r#"{"tag":"local","protocol":"vless","listen":"127.0.0.1","port":9443,"settings_json":"{}","tls_json":"{}","transport_json":"{}","sniff_enabled":false,"is_enabled":true}"#))
+            .unwrap_or_else(|_| unreachable!())
+    ).await.unwrap_or_else(|_| unreachable!());
+    assert_eq!(inbound.status(), StatusCode::CREATED);
     let user_resp = app
         .clone()
         .oneshot(

@@ -19,7 +19,9 @@ pub async fn synthesize_current_config(state: &AppState) -> Result<String, ApiEr
     let users = state.db.list_users().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let dns = match state.db.get_setting(DNS_SETTINGS_KEY).await? {
-        Some(raw) => serde_json::from_str::<SplitDnsConfig>(&raw).unwrap_or_else(|_| default_split_dns()),
+        Some(raw) => {
+            serde_json::from_str::<SplitDnsConfig>(&raw).unwrap_or_else(|_| default_split_dns())
+        }
         None => default_split_dns(),
     };
     let api_url = state.zurvan.api.base_url();
@@ -28,64 +30,57 @@ pub async fn synthesize_current_config(state: &AppState) -> Result<String, ApiEr
     ))
 }
 
+fn io_error(err: &std::io::Error) -> ApiError {
+    ApiError::Internal(format!("cannot persist core config: {err}"))
+}
+
+pub fn stage_config(state: &AppState, config: &str) -> Result<tempfile::NamedTempFile, ApiError> {
+    use std::io::Write;
+    let config = state.zurvan.api.local_config(config)?;
+    let path = std::path::Path::new(state.zurvan.supervisor.config_path());
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| io_error(&e))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| io_error(&e))?;
+    file.write_all(config.as_bytes())
+        .map_err(|e| io_error(&e))?;
+    file.as_file().sync_all().map_err(|e| io_error(&e))?;
+    Ok(file)
+}
+
+pub fn commit(state: &AppState, file: tempfile::NamedTempFile) -> Result<(), ApiError> {
+    file.persist(state.zurvan.supervisor.config_path())
+        .map_err(|e| io_error(&e.error))?;
+    Ok(())
+}
+
+pub async fn persist_users(state: &AppState) -> Result<(), ApiError> {
+    let config = synthesize_current_config(state).await?;
+    commit(state, stage_config(state, &config)?)
+}
+
+pub async fn reload(state: &AppState, config: &str) -> Result<i64, ApiError> {
+    let file = stage_config(state, config)?;
+    let generation = state.zurvan.api.trigger_reload(config).await?;
+    commit(state, file)?;
+    Ok(i64::try_from(generation).unwrap_or(i64::MAX))
+}
+
 pub async fn auto_sync_zurvan(
     state: &AppState,
     author_admin_id: Option<Uuid>,
     summary: &str,
 ) -> Result<(), ApiError> {
+    let _lock = state.config_lock.lock().await;
+    state.db.set_setting("managed_config", "true").await?;
     let config_toml = synthesize_current_config(state).await?;
-
-    if state.zurvan.cli.is_available() {
-        let tmp = tempfile::NamedTempFile::new()
-            .map_err(|e| ApiError::Internal(format!("temp config file error: {e}")))?;
-        tokio::fs::write(tmp.path(), &config_toml)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to write temp config: {e}")))?;
-        let tmp_path = tmp.path().to_string_lossy().into_owned();
-        if let Ok(check_out) = state.zurvan.cli.check_config(&tmp_path).await
-            && !check_out.success
-        {
-            let msg = if check_out.stderr.is_empty() {
-                check_out.stdout
-            } else {
-                check_out.stderr
-            };
-            return Err(ApiError::BadRequest(format!(
-                "zurvan config validation failed: {msg}"
-            )));
-        }
-    }
-
-    let config_path = state.zurvan.supervisor.config_path();
-    if let Some(parent) = std::path::Path::new(config_path).parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let tmp_persist = format!("{config_path}.tmp");
-    if tokio::fs::write(&tmp_persist, &config_toml).await.is_ok() {
-        let _ = tokio::fs::rename(&tmp_persist, config_path).await;
-    }
-
-    let generation = if state.zurvan.cli.is_available() {
-        let _ = state.zurvan.supervisor.restart().await;
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        state
-            .zurvan
-            .api
-            .health()
-            .await
-            .map_or(1_i64, |h| i64::try_from(h.generation).unwrap_or(1))
-    } else if let Ok(generation) = state.zurvan.api.trigger_reload(&config_toml).await {
-        i64::try_from(generation).unwrap_or(1)
-    } else {
-        1
-    };
-
-    let _ = state
+    let generation = reload(state, &config_toml).await?;
+    state
         .db
         .insert_config_revision(generation, &config_toml, author_admin_id, summary)
-        .await;
+        .await?;
     let _ = sync_hy2_port_hopping_nft(state).await;
     state.events.publish_alert(
         AlertSeverity::Info,
@@ -145,39 +140,71 @@ async fn sync_hy2_port_hopping_nft(state: &AppState) -> Result<(), ()> {
     Ok(())
 }
 
-pub async fn sync_user_live_add(state: &AppState, user_id: Uuid) {
-    let Ok(Some(user)) = state.db.get_user_by_id(user_id).await else {
-        return;
-    };
-    if !matches!(user.status.as_str(), "active" | "on_hold") {
-        return;
-    }
-    let Ok(inbounds) = state.db.list_inbounds().await else {
-        return;
-    };
-    let bindings = state
+pub async fn sync_user_live_add(state: &AppState, user_id: Uuid) -> Result<(), ApiError> {
+    let user = state
         .db
-        .list_all_user_inbound_bindings()
-        .await
-        .unwrap_or_default();
-
+        .get_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
+    let inbounds = state.db.list_inbounds().await?;
+    let bindings = state.db.list_all_user_inbound_bindings().await?;
+    let mut assigned = false;
     for ib in inbounds.iter().filter(|i| i.is_enabled) {
-        let allowed = crate::config_gen::is_user_allowed_on_inbound(ib, user.id, &bindings);
-        if !allowed {
+        if crate::config_gen::matching_users(ib, std::slice::from_ref(&user), &bindings).is_empty()
+        {
             continue;
         }
+        assigned = true;
         let proto = normalize_zurvan_protocol(&ib.protocol);
         let settings: Value = serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
-        let credential = derive_live_credential(proto, &settings, &ib.tag, user.id, &user.sub_token);
+        let credential =
+            derive_live_credential(proto, &settings, &ib.tag, user.id, &user.sub_token);
         let dyn_user = ZurvanDynamicUser {
             id: user.username.clone(),
             inbound_tag: ib.tag.clone(),
             credential,
         };
-        let _ = state.zurvan.api.add_user(&dyn_user).await;
+        state.zurvan.api.add_user(&dyn_user).await?;
     }
+    if !assigned {
+        return Err(ApiError::BadRequest(
+            "no eligible enabled inbound for this user".into(),
+        ));
+    }
+    persist_users(state).await?;
+    state.db.acknowledge_revocation(&user.username).await?;
+    Ok(())
 }
 
-pub async fn sync_user_live_remove(state: &AppState, username: &str) {
-    let _ = state.zurvan.api.remove_user(username).await;
+pub async fn sync_user_live_remove(state: &AppState, username: &str) -> Result<(), ApiError> {
+    let snapshot = persist_users(state).await;
+    state.zurvan.api.remove_user(username).await?;
+    snapshot?;
+    state.db.acknowledge_revocation(username).await?;
+    Ok(())
+}
+
+pub async fn drain_revocations(state: &AppState) -> Result<(), ApiError> {
+    let pending = state.db.pending_revocations().await?;
+    if !pending.is_empty() {
+        let snapshot = persist_users(state).await;
+        for name in pending {
+            state.zurvan.api.remove_user(&name).await?;
+            if snapshot.is_ok() {
+                state.db.acknowledge_revocation(&name).await?;
+                state.events.publish_alert(
+                    AlertSeverity::Warning,
+                    "Access Revoked",
+                    format!("Revoked access for {name}"),
+                );
+            }
+        }
+        snapshot?;
+    }
+    Ok(())
+}
+
+pub async fn rollback_creation(state: &AppState, id: Uuid, name: &str) -> Result<(), ApiError> {
+    state.db.delete_subscription(id).await?;
+    sync_user_live_remove(state, name).await
 }

@@ -255,6 +255,8 @@ pub fn matching_users<'a>(
         .iter()
         .filter(|u| {
             matches!(u.status.as_str(), "active" | "on_hold")
+                && u.expire_at.is_none_or(|t| t > chrono::Utc::now())
+                && (u.traffic_limit_bytes == 0 || u.traffic_used_bytes < u.traffic_limit_bytes)
                 && is_user_allowed_on_inbound(ib, u.id, bindings)
         })
         .collect()
@@ -300,9 +302,6 @@ fn write_inbound_section(
             }
             for u in &active_users {
                 entries.push(format_vless_user(&u.username, &u.id.to_string(), flow));
-            }
-            if entries.is_empty() {
-                entries.push(format_vless_user("default", &ib.id.to_string(), flow));
             }
             let _ = writeln!(out, "users = [{}]", entries.join(", "));
         }
