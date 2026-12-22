@@ -794,6 +794,7 @@ pub struct Grant {
 #[derive(Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentSyncResponse {
+    pub lease_id: Uuid,
     pub config_toml: String,
     pub ledger: Uuid,
     pub until: i64,
@@ -918,6 +919,8 @@ pub struct CreateNodeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentHeartbeatRequest {
+    #[serde(default)]
+    pub applied_lease: Option<Uuid>,
     pub node_name: String,
     pub active_connections: usize,
     pub cpu_percent: f32,

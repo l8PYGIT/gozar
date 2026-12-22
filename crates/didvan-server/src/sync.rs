@@ -10,18 +10,84 @@ use crate::state::AppState;
 
 const DNS_SETTINGS_KEY: &str = "split_dns_config";
 
-pub fn validate_managed(protocol: &str, tls_json: &str) -> Result<(), ApiError> {
-    let tls: Value = serde_json::from_str(tls_json)
-        .map_err(|_| ApiError::BadRequest("invalid TLS settings".into()))?;
-    if protocol != "vless"
-        || tls.get("security").and_then(Value::as_str) == Some("reality")
-        || tls.get("private_key").and_then(Value::as_str).is_some()
+fn valid_dns_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn validate_reality(tls: &Value) -> Result<(), ApiError> {
+    use crate::config_gen::{json_str, parse_csv_or_array, split_host_port};
+    use base64::Engine;
+    let key = json_str(tls, "private_key").unwrap_or_default();
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key)
+        .map_err(|_| ApiError::BadRequest("invalid REALITY key encoding".into()))?;
+    let public = crate::share_uri::derive_x25519_public_b64url(key)
+        .ok_or_else(|| ApiError::BadRequest("invalid REALITY key".into()))?;
+    if raw.iter().all(|b| *b == 0) || json_str(tls, "public_key").is_some_and(|s| s != public) {
+        return Err(ApiError::BadRequest(
+            "invalid or inconsistent REALITY key pair".into(),
+        ));
+    }
+    let names = parse_csv_or_array(tls, "server_names", "server_name");
+    let ids = parse_csv_or_array(tls, "short_ids", "short_id");
+    let (host, port) = split_host_port(json_str(tls, "dest").unwrap_or_default(), 443);
+    if names.is_empty()
+        || names.len() > 16
+        || names
+            .iter()
+            .any(|name| !valid_dns_name(name) || name.parse::<std::net::IpAddr>().is_ok())
+        || port == 0
+        || (!valid_dns_name(&host) && host.parse::<std::net::IpAddr>().is_err())
     {
         return Err(ApiError::BadRequest(
-            "managed release supports VLESS without REALITY only".into(),
+            "REALITY requires a valid destination and server names".into(),
+        ));
+    }
+    if ids.is_empty()
+        || ids.len() > 256
+        || ids.iter().any(|s| {
+            s.len() > 16 || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return Err(ApiError::BadRequest(
+            "REALITY requires nonempty even-length hex short IDs up to 16 digits".into(),
         ));
     }
     Ok(())
+}
+
+pub fn validate_managed(protocol: &str, tls_json: &str) -> Result<(), ApiError> {
+    let bad = || ApiError::BadRequest("invalid managed VLESS security settings".into());
+    let tls: Value = serde_json::from_str(tls_json).map_err(|_| bad())?;
+    if protocol != "vless"
+        || !tls.is_object()
+        || tls.get("allow_insecure").and_then(Value::as_bool) == Some(true)
+    {
+        return Err(bad());
+    }
+    let enabled = tls.get("enabled").map(Value::as_bool);
+    let security = tls.get("security").map_or(Some(""), Value::as_str);
+    match security {
+        Some("reality") if enabled.is_none_or(|v| v == Some(true)) => validate_reality(&tls),
+        Some("none" | "" | "tls")
+            if !tls.get("private_key").is_some_and(Value::is_string)
+                && !tls.get("public_key").is_some_and(Value::is_string)
+                && enabled.is_none_or(|v| v == Some(security == Some("tls"))) =>
+        {
+            Ok(())
+        }
+        _ => Err(bad()),
+    }
 }
 
 pub fn managed() -> bool {
@@ -32,7 +98,7 @@ pub async fn policy(
     state: &AppState,
     node: Uuid,
     ledger: Uuid,
-) -> Result<didvan_shared::AgentSyncResponse, ApiError> {
+) -> Result<(didvan_shared::AgentSyncResponse, crate::state::Lease), ApiError> {
     let local = state.db.ensure_local_node().await?;
     let mut inbounds = state.db.list_inbounds().await?;
     if node != local {
@@ -87,25 +153,33 @@ pub async fn policy(
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(60)
         .clamp(15, 120);
-    Ok(didvan_shared::AgentSyncResponse {
+    let doc = didvan_shared::AgentSyncResponse {
+        lease_id: Uuid::new_v4(),
         config_toml,
         ledger,
         grants,
         until: chrono::Utc::now().timestamp() + ttl,
-    })
+    };
+    let lease = crate::state::Lease::new(
+        &doc,
+        &inbounds,
+        std::time::Duration::from_secs(ttl.unsigned_abs()),
+    );
+    Ok((doc, lease))
 }
 
 pub async fn synthesize_current_config(state: &AppState) -> Result<String, ApiError> {
     let id = state.db.ensure_local_node().await?;
-    Ok(policy(state, id, Uuid::nil()).await?.config_toml)
+    Ok(policy(state, id, Uuid::nil()).await?.0.config_toml)
 }
 
 pub async fn renew_local(state: &AppState, ledger: Uuid) -> Result<i64, ApiError> {
     let id = state.db.ensure_local_node().await?;
     state.db.pin_ledger(id, ledger).await?;
-    let mut doc = policy(state, id, ledger).await?;
+    let (mut doc, lease) = policy(state, id, ledger).await?;
     doc.config_toml = state.zurvan.api.local_config(&doc.config_toml, true)?;
     let gen_id = state.zurvan.api.apply_policy(&doc).await?;
+    state.applied.insert(id, lease);
     Ok(i64::try_from(gen_id).unwrap_or(i64::MAX))
 }
 
@@ -246,7 +320,7 @@ pub async fn sync_user_live_add(state: &AppState, user_id: Uuid) -> Result<(), A
         .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
     if managed() {
         for node in state.db.user_nodes(user_id).await? {
-            let doc = policy(state, node, Uuid::nil()).await?;
+            let (doc, _) = policy(state, node, Uuid::nil()).await?;
             if !doc.grants.contains_key(&user.username) {
                 return Err(ApiError::BadRequest(
                     "no eligible enabled inbound on selected node".into(),

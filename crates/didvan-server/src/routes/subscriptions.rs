@@ -244,21 +244,32 @@ async fn visible_inbounds(
         .into_iter()
         .filter(|n| assigned.contains(&n.id))
     {
+        let before = visible.len();
         if node.is_local {
-            visible.extend(all.iter().cloned());
-            count += 1;
+            if !crate::sync::managed() {
+                visible.extend(all.iter().cloned());
+                count += 1;
+                continue;
+            } else if state.zurvan.supervisor.snapshot().await.pid.is_some()
+                && let Some(lease) = state.applied.get(&node.id)
+            {
+                visible.extend(all.iter().filter(|ib| lease.permits(id, ib)).cloned());
+            }
         } else if node.status == "online" && !is_non_public_host(&node.address) {
             let ids = state.db.edge_inbounds(node.id).await?;
-            for ib in all.iter().filter(|i| ids.contains(&i.id)) {
+            let Some(lease) = state.applied.get(&node.id) else {
+                continue;
+            };
+            for ib in all.iter().filter(|i| ids.contains(&i.id) && lease.permits(id, i)) {
                 let mut remote = ib.clone();
                 remote.tag = format!("{} · {}", node.name, ib.tag);
                 "custom".clone_into(&mut remote.share_address_strategy);
                 remote.share_host_override = Some(node.address.clone());
                 visible.push(remote);
             }
-            if !ids.is_empty() {
-                count += 1;
-            }
+        }
+        if visible.len() > before {
+            count += 1;
         }
     }
     Ok((visible, count))

@@ -25,9 +25,16 @@ const DNS_SETTINGS_KEY: &str = "split_dns_config";
 
 pub async fn list_inbounds(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<Vec<InboundRecord>>, ApiError> {
-    let items = state.db.list_inbounds().await?;
+    let mut items = state.db.list_inbounds().await?;
+    if auth.admin.role < AdminRole::Admin || auth.scope.as_deref() == Some("provisioning") {
+        for item in &mut items {
+            "{}".clone_into(&mut item.settings_json);
+            "{}".clone_into(&mut item.tls_json);
+            "{}".clone_into(&mut item.transport_json);
+        }
+    }
     Ok(Json(items))
 }
 
@@ -547,8 +554,9 @@ pub async fn update_dns_config(
 
 pub async fn synthesize_config(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<GeneratedConfigResponse>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
     let inbounds = state.db.list_inbounds().await?;
     let outbounds = state.db.list_outbounds().await?;
     let rules = state.db.list_routing_rules().await?;

@@ -1,6 +1,5 @@
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
 import socket
 import socketserver
 import subprocess
@@ -9,6 +8,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
@@ -107,13 +107,19 @@ def closed(c):
     c.close()
 
 
-def soak(uid, url, token):
+def soak(user, url, token, connect=connect):
+    uid = user["id"]
+    sub = base + "/sub/" + user["sub_token"] + "?format=raw"
     headers = {"Authorization": "Bearer " + token}
 
     def snapshot():
         r = requests.get(url + "/api/v1/stats/snapshot", headers=headers, timeout=5)
         r.raise_for_status()
         return r.json()
+
+    def fetch_profile(_):
+        with requests.get(sub, timeout=5) as response:
+            assert response.status_code == 200 and f"vless://{uid}@" in response.text
 
     def burst(_):
         start = time.monotonic()
@@ -129,10 +135,13 @@ def soak(uid, url, token):
             data = os.urandom(65536)
             persistent.sendall(data)
             assert exact(persistent, len(data)) == data
+            profiles = [pool.submit(fetch_profile, i) for i in range(8)]
             times = sorted(pool.map(burst, range(16)))
+            for profile in profiles:
+                profile.result()
             expected += 2 * len(data) * 17
 
-            def settled():
+            def settled(expected=expected):
                 snap = snapshot()
                 assert snap["durable"] and snap["runtime_id"] == ledger
                 row = next(x for x in snap["users"] if x["name"].startswith(uid + "/"))
@@ -146,15 +155,16 @@ def soak(uid, url, token):
             cycle += 1
             print(
                 json.dumps(
-                    dict(
-                        timestamp=int(time.time()),
-                        elapsed_s=round(elapsed, 2),
-                        cycles=cycle,
-                        new_sessions=cycle * 16,
-                        verified_bytes=expected,
-                        median_ms=round((times[7] + times[8]) / 2, 2),
-                        max_ms=times[-1],
-                    )
+                    {
+                        "timestamp": int(time.time()),
+                        "elapsed_s": round(elapsed, 2),
+                        "cycles": cycle,
+                        "new_sessions": cycle * 16,
+                        "profiles": cycle * 8,
+                        "verified_bytes": expected,
+                        "median_ms": round((times[7] + times[8]) / 2, 2),
+                        "max_ms": times[-1],
+                    }
                 ),
                 flush=True,
             )
@@ -208,7 +218,7 @@ def run():
         dict(ib, tag="unsupported", port=12349, tls_json='{"security":"reality"}'),
         400,
     )
-    print("PASS reject unsupported managed transport")
+    print("PASS reject incomplete REALITY settings")
     req = {
         "username": "labuser",
         "traffic_limit_bytes": 5000001,
@@ -218,11 +228,45 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if xray := os.getenv("GOZAR_XRAY"):
+        import reality_lab
+
+        return reality_lab.run(
+            xray,
+            core,
+            panel,
+            api,
+            base,
+            call,
+            start,
+            exact,
+            wait_for,
+            req,
+            soak,
+            core_token,
+        )
     if duration and not remote_soak:
         trial = call("/users", dict(req, traffic_limit_bytes=0), 201)
-        return soak(trial["id"], "http://127.0.0.1:9090", core_token)
+        return soak(trial, "http://127.0.0.1:9090", core_token)
     order = dict(req, operation_id=str(uuid.uuid4()))
-    user = call("/users", order, 201)
+
+    def submit_order(_):
+        result = requests.post(
+            api + "/users",
+            cookies=s.cookies.copy(),
+            headers=dict(s.headers),
+            json=order,
+            timeout=15,
+        )
+        assert result.status_code in (200, 201), result.status_code
+        return result.status_code, result.json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(submit_order, range(100)))
+    assert sum(code == 201 for code, _ in results) == 1
+    assert len({(u["id"], u["sub_token"]) for _, u in results}) == 1
+    user = results[0][1]
+    print("PASS 100 concurrent order attempts grant one account")
     assert call("/users", order)["id"] == user["id"]
     call("/users", dict(order, traffic_limit_bytes=5000003), 409)
     uid = user["id"]
@@ -361,6 +405,31 @@ def remote(req, local_only):
     ).json()
     assert local_only["id"] not in doc["config_toml"]
     assert doc["grants"]["capped"]["limit"] == 64
+
+    def profiles(user):
+        profile = s.get(
+            base + "/sub/" + user["sub_token"] + "?format=singbox", timeout=5
+        ).json()
+        return [o["server"] for o in profile["outbounds"] if o["type"] == "vless"]
+
+    def reject_ack(lease):
+        response = requests.post(
+            api + "/agent/heartbeat",
+            headers=edge_headers,
+            timeout=5,
+            json={
+                "node_name": node,
+                "active_connections": 0,
+                "cpu_percent": 0,
+                "memory_used_bytes": 0,
+                "applied_lease": lease,
+            },
+        )
+        assert response.status_code == 409, response.status_code
+
+    reject_ack(None)
+    reject_ack(str(uuid.uuid4()))
+    assert not profiles(peer)
     print("PASS scoped credential and filtered roster")
 
     def usage():
@@ -384,8 +453,8 @@ def remote(req, local_only):
             next(n for n in call("/nodes") if n["name"] == node)["status"] == "online"
         )
     )
-    profile = s.get(base + "/sub/" + peer["sub_token"] + "?format=singbox").json()
-    assert len([o for o in profile["outbounds"] if o["type"] == "vless"]) == 2
+    reject_ack(doc["lease_id"])
+    assert profiles(peer) == ["192.0.2.1"]
     print("PASS fleet profiles")
     wait_for(lambda: "edgepeer" in Path("edge.toml").read_text())
     denied(local_only["id"])
@@ -427,7 +496,7 @@ def remote(req, local_only):
     print("PASS retries counted once")
     time.sleep(0.5)
     if duration and remote_soak:
-        return soak(survivor["id"], edge, edge_token)
+        return soak(survivor, edge, edge_token)
     watcher = connect(survivor["id"])
     held = connect(peer["id"])
     call("/users/bulk", {"ids": [peer["id"]], "action": "disable"}, 502)
@@ -445,6 +514,7 @@ def remote(req, local_only):
     zombie.settimeout(21)
     closed(zombie)
     denied(survivor["id"])
+    wait_for(lambda: not profiles(survivor))
     print("PASS expired lease closes established sessions and blocks new sessions")
 
 

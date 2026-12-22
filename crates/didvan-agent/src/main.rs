@@ -54,7 +54,10 @@ async fn main() {
     });
     if !ok_url
         || args.api_key.as_deref().is_none_or(str::is_empty)
-        || args.zurvan_token.as_deref().is_none_or(|t| t.trim().len() < 32)
+        || args
+            .zurvan_token
+            .as_deref()
+            .is_none_or(|t| t.trim().len() < 32)
         || !(5..=30).contains(&args.heartbeat_secs)
     {
         tracing::error!(
@@ -90,33 +93,6 @@ async fn main() {
         ticker.tick().await;
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-
-        let (active_connections, online_users) = match core.health().await {
-            Ok(health) => (health.active_connections, health.online_users),
-            Err(err) => {
-                warn!(%err, "local core unavailable");
-                (0, std::collections::BTreeMap::new())
-            }
-        };
-
-        let payload = AgentHeartbeatRequest {
-            node_name: args.node_name.clone(),
-            active_connections,
-            cpu_percent: sys.global_cpu_usage(),
-            memory_used_bytes: sys.used_memory(),
-            online_users,
-        };
-        let mut req = client.post(&heartbeat_url).json(&payload);
-        if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
-            req = req.bearer_auth(key.trim());
-        }
-        if let Err(err) = req
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-        {
-            warn!(error = %err, "controller heartbeat failed; retrying next interval");
-        }
 
         let ledger = match core.snapshot().await {
             Ok(snapshot) => {
@@ -183,7 +159,35 @@ async fn main() {
             }
             .await;
             match result {
-                Ok(()) => tracing::debug!("lease renewed"),
+                Ok(()) => {
+                    let (active_connections, online_users) = match core.health().await {
+                        Ok(health) => (health.active_connections, health.online_users),
+                        Err(err) => {
+                            warn!(%err, "local core unavailable");
+                            (0, std::collections::BTreeMap::new())
+                        }
+                    };
+
+                    let payload = AgentHeartbeatRequest {
+                        applied_lease: Some(sync_data.lease_id),
+                        node_name: args.node_name.clone(),
+                        active_connections,
+                        cpu_percent: sys.global_cpu_usage(),
+                        memory_used_bytes: sys.used_memory(),
+                        online_users,
+                    };
+                    let mut req = client.post(&heartbeat_url).json(&payload);
+                    if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
+                        req = req.bearer_auth(key.trim());
+                    }
+                    if let Err(err) = req
+                        .send()
+                        .await
+                        .and_then(reqwest::Response::error_for_status)
+                    {
+                        warn!(error = %err, "controller heartbeat failed; retrying next interval");
+                    }
+                }
                 Err(err) => warn!(%err, "configuration sync failed, will retry"),
             }
         } else {

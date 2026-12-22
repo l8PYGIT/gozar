@@ -273,7 +273,7 @@ fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
     }
 }
 
-fn derive_x25519_public_b64url(private_key_b64: &str) -> Option<String> {
+pub(crate) fn derive_x25519_public_b64url(private_key_b64: &str) -> Option<String> {
     let trimmed = private_key_b64.trim();
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(trimmed)
@@ -287,22 +287,13 @@ fn derive_x25519_public_b64url(private_key_b64: &str) -> Option<String> {
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.as_bytes()))
 }
 
-fn should_allow_insecure(tls: &Value, host: &str, sni: &str) -> bool {
-    if tls
-        .get("allow_insecure")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    let trimmed_sni = sni.trim();
-    if trimmed_sni.is_empty() || trimmed_sni.eq_ignore_ascii_case(host.trim()) {
-        return false;
-    }
-    let cert_path = json_str(tls, "cert_path")
-        .or_else(|| json_str(tls, "certificate_path"))
-        .unwrap_or("");
-    cert_path.is_empty() || cert_path.ends_with("/panel.crt")
+fn reality_public_key(tls:&Value)->Option<String>{
+    json_str(tls,"private_key").and_then(derive_x25519_public_b64url)
+        .or_else(||json_str(tls,"public_key").map(str::to_owned))
+}
+
+fn should_allow_insecure(tls: &Value) -> bool {
+    tls.get("allow_insecure").and_then(Value::as_bool)==Some(true)
 }
 
 fn push_security_params(params: &mut Vec<String>, tls: &Value, host: &str, security: &str) {
@@ -314,8 +305,7 @@ fn push_security_params(params: &mut Vec<String>, tls: &Value, host: &str, secur
         "reality" => {
             params.push(format!("sni={}", url_encode(&sni)));
             params.push(format!("fp={}", url_encode(fp)));
-            let derived_pbk = json_str(tls, "private_key").and_then(derive_x25519_public_b64url);
-            if let Some(pbk) = derived_pbk.as_deref().or_else(|| json_str(tls, "public_key")) {
+            if let Some(pbk) = reality_public_key(tls).as_deref() {
                 params.push(format!("pbk={}", url_encode(pbk)));
             }
             let sids = parse_csv_or_array(tls, "short_ids", "short_id");
@@ -336,7 +326,7 @@ fn push_security_params(params: &mut Vec<String>, tls: &Value, host: &str, secur
             if !alpn.is_empty() {
                 params.push(format!("alpn={}", url_encode(&alpn.join(","))));
             }
-            if should_allow_insecure(tls, host, &sni) {
+            if should_allow_insecure(tls) {
                 params.push("allowInsecure=1".to_owned());
             }
             if tls.get("ech").and_then(Value::as_bool).unwrap_or(false) {
@@ -412,7 +402,7 @@ fn build_vmess_uri(
         ""
     };
 
-    let allow_insecure = security == "tls" && should_allow_insecure(tls, host, &sni);
+    let allow_insecure = security == "tls" && should_allow_insecure(tls);
     let mut payload = serde_json::json!({
         "v": "2",
         "ps": raw_label,
@@ -751,7 +741,7 @@ pub fn render_subscription<'a>(
                                 }
                                 if security == "reality" {
                                     let _ = writeln!(yaml, "    reality-opts:");
-                                    if let Some(pbk) = json_str(&tls, "public_key") {
+                                    if let Some(pbk) = reality_public_key(&tls).as_deref() {
                                         let _ = writeln!(yaml, "      public-key: {pbk}");
                                     }
                                     let sids = parse_csv_or_array(&tls, "short_ids", "short_id");
@@ -945,7 +935,7 @@ pub fn render_subscription<'a>(
                                 "reality".to_owned(),
                                 serde_json::json!({
                                     "enabled": true,
-                                    "public_key": json_str(&tls, "public_key").unwrap_or(""),
+                                    "public_key": reality_public_key(&tls).unwrap_or_default(),
                                     "short_id": sid,
                                 }),
                             );
@@ -1113,7 +1103,7 @@ pub fn render_subscription<'a>(
                     let _ = writeln!(toml, "enabled = true");
                     let _ = writeln!(toml, "server_name = \"{}\"", escape_toml(&sni));
                     let _ = writeln!(toml, "fingerprint = \"{}\"", escape_toml(fp));
-                    if security == "tls" && should_allow_insecure(&tls, host, &sni) {
+                    if security == "tls" && should_allow_insecure(&tls) {
                         let _ = writeln!(toml, "insecure = true");
                     }
                     let alpn = parse_csv_or_array(&tls, "alpn", "alpn");
@@ -1127,7 +1117,7 @@ pub fn render_subscription<'a>(
                     if security == "reality" {
                         let _ = writeln!(toml, "[outbounds.tls.reality]");
                         let _ = writeln!(toml, "enabled = true");
-                        if let Some(pbk) = json_str(&tls, "public_key") {
+                        if let Some(pbk) = reality_public_key(&tls).as_deref() {
                             let _ = writeln!(toml, "public_key = \"{}\"", escape_toml(pbk));
                         }
                         let sids = parse_csv_or_array(&tls, "short_ids", "short_id");

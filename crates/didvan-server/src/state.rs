@@ -12,8 +12,75 @@ use crate::telemetry::EventBus;
 
 type OnlineUsers = Arc<DashMap<String, (Instant, std::collections::BTreeMap<String, usize>)>>;
 
+#[derive(Debug)]
+pub struct Lease {
+    pub id: Uuid,
+    until: i64,
+    deadline: Instant,
+    users: std::collections::HashMap<Uuid, Vec<String>>,
+    profiles: std::collections::HashMap<Uuid, [u8; 32]>,
+}
+
+impl Lease {
+    fn profile(ib: &didvan_shared::InboundRecord) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(ib.port.to_be_bytes());
+        for value in [
+            &ib.tag,
+            &ib.protocol,
+            &ib.listen,
+            &ib.settings_json,
+            &ib.tls_json,
+            &ib.transport_json,
+        ] {
+            hash.update(value.len().to_be_bytes());
+            hash.update(value.as_bytes());
+        }
+        hash.finalize().into()
+    }
+
+    pub fn new(
+        doc: &didvan_shared::AgentSyncResponse,
+        inbounds: &[didvan_shared::InboundRecord],
+        ttl: Duration,
+    ) -> Self {
+        Self {
+            id: doc.lease_id,
+            until: doc.until,
+            deadline: Instant::now() + ttl,
+            users: doc
+                .grants
+                .values()
+                .map(|g| (g.account, g.inbounds.clone()))
+                .collect(),
+            profiles: inbounds
+                .iter()
+                .filter(|ib| ib.is_enabled)
+                .map(|ib| (ib.id, Self::profile(ib)))
+                .collect(),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        Instant::now() < self.deadline && chrono::Utc::now().timestamp() < self.until
+    }
+
+    pub fn permits(&self, user: Uuid, ib: &didvan_shared::InboundRecord) -> bool {
+        self.active()
+            && ib.is_enabled
+            && self
+                .users
+                .get(&user)
+                .is_some_and(|tags| tags.contains(&ib.tag))
+            && self.profiles.get(&ib.id) == Some(&Self::profile(ib))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppState {
+    pub pending: Arc<DashMap<Uuid, Lease>>,
+    pub applied: Arc<DashMap<Uuid, Lease>>,
     pub config_lock: Arc<tokio::sync::Mutex<()>>,
     pub db: Database,
     pub vault: Arc<SecretVault>,
@@ -41,6 +108,8 @@ impl AppState {
         secure_cookies: bool,
     ) -> Self {
         Self {
+            pending: Arc::default(),
+            applied: Arc::default(),
             config_lock: Arc::default(),
             db,
             vault: Arc::new(vault),

@@ -665,11 +665,14 @@ pub async fn delete_node(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
     if !state.db.delete_node(id).await? {
         return Err(ApiError::NotFound(
             "node not found or local primary node cannot be deleted".to_owned(),
         ));
     }
+    state.pending.remove(&id);
+    state.applied.remove(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -726,6 +729,13 @@ pub async fn agent_heartbeat(
     if req.node_name != node.name {
         return Err(ApiError::Forbidden("wrong node".into()));
     }
+    let _lock = state.config_lock.lock().await;
+    let (_, lease) = state
+        .pending
+        .remove_if(&node.id, |_, lease| {
+            req.applied_lease == Some(lease.id) && lease.active()
+        })
+        .ok_or_else(|| ApiError::Conflict("missing or stale policy acknowledgement".into()))?;
     let updated = state
         .db
         .touch_node_heartbeat(
@@ -738,6 +748,7 @@ pub async fn agent_heartbeat(
     if !updated {
         return Err(ApiError::NotFound("node not registered".to_owned()));
     }
+    state.applied.insert(node.id, lease);
     state.update_node_online_users(&req.node_name, req.online_users);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1220,9 +1231,9 @@ pub async fn agent_sync(
     let node = agent_node(&state, &auth).await?;
     let _lock = state.config_lock.lock().await;
     state.db.pin_ledger(node.id, query.ledger).await?;
-    Ok(Json(
-        crate::sync::policy(&state, node.id, query.ledger).await?,
-    ))
+    let (doc, lease) = crate::sync::policy(&state, node.id, query.ledger).await?;
+    state.pending.insert(node.id, lease);
+    Ok(Json(doc))
 }
 
 pub async fn apply_firewall(
