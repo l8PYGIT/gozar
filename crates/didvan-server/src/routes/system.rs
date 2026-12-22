@@ -741,6 +741,11 @@ pub async fn restore_backup(
     Json(req): Json<RestoreBackupRequest>,
 ) -> Result<Json<RestoreBackupResponse>, ApiError> {
     auth.require_role(AdminRole::SuperAdmin)?;
+    if crate::sync::managed() {
+        return Err(ApiError::Conflict(
+            "partial configuration imports cannot restore managed access, usage or revocations. Restore a consistent database and ledgers offline".into(),
+        ));
+    }
     let plain = state
         .vault
         .decrypt(req.encrypted_payload.trim())

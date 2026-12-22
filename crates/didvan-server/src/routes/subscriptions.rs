@@ -109,6 +109,9 @@ fn strip_port(raw: &str) -> &str {
     {
         return v6;
     }
+    if trimmed.parse::<std::net::Ipv6Addr>().is_ok() {
+        return trimmed;
+    }
     trimmed.split(':').next().unwrap_or(trimmed)
 }
 
@@ -342,7 +345,7 @@ pub async fn public_portal_data(
     let full_host = host_str
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map_or_else(|| host.clone(), ToOwned::to_owned);
+        .map_or_else(|| crate::share_uri::authority_host(&host), crate::share_uri::authority_host);
     let uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);
     let reset_strategy = state
         .db

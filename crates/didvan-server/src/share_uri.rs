@@ -24,12 +24,28 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .filter(|v| v.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(host)
+}
+
+pub(crate) fn authority_host(host: &str) -> String {
+    let host = bare_host(host);
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
+}
+
 pub fn resolve_share_host<'a>(
     ib: &'a InboundRecord,
     panel_host: &'a str,
     node_address: Option<&'a str>,
 ) -> &'a str {
-    match ib.share_address_strategy.as_str() {
+    bare_host(match ib.share_address_strategy.as_str() {
         "custom" => ib
             .share_host_override
             .as_deref()
@@ -49,7 +65,7 @@ pub fn resolve_share_host<'a>(
             }
         }
         _ => panel_host,
-    }
+    })
 }
 
 pub fn build_single_share_uri(
@@ -57,6 +73,7 @@ pub fn build_single_share_uri(
     sub: &SubscriptionProfile,
     ib: &InboundRecord,
 ) -> ShareUriItem {
+    let authority = authority_host(host);
     let proto = normalize_zurvan_protocol(&ib.protocol);
     let settings: Value = serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
     let tls: Value = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
@@ -94,10 +111,10 @@ pub fn build_single_share_uri(
         ),
         "socks" => {
             let auth = STANDARD.encode(format!("{}:{}", sub.username, sub.sub_token));
-            format!("socks://{auth}@{host}:{}#{encoded_label}", ib.port)
+            format!("socks://{auth}@{authority}:{}#{encoded_label}", ib.port)
         }
         "http" | "mixed" => format!(
-            "http://{}:{}@{host}:{}#{encoded_label}",
+            "http://{}:{}@{authority}:{}#{encoded_label}",
             url_encode(&sub.username),
             url_encode(&sub.sub_token),
             ib.port
@@ -113,11 +130,11 @@ pub fn build_single_share_uri(
                 .unwrap_or_default();
             let mtu = settings.get("mtu").and_then(Value::as_u64).unwrap_or(1280);
             format!(
-                "[Interface]\nPrivateKey = {}\nAddress = {}, {}\nDNS = 1.1.1.1, 2606:4700:4700::1111\nMTU = {mtu}\n\n[Peer]\nPublicKey = {pubkey}\nEndpoint = {host}:{}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25",
+                "[Interface]\nPrivateKey = {}\nAddress = {}, {}\nDNS = 1.1.1.1, 2606:4700:4700::1111\nMTU = {mtu}\n\n[Peer]\nPublicKey = {pubkey}\nEndpoint = {authority}:{}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25",
                 client.private_key, client.address_v4, client.address_v6, ib.port
             )
         }
-        other => format!("{other}://{host}:{}#{encoded_label}", ib.port),
+        other => format!("{other}://{authority}:{}#{encoded_label}", ib.port),
     };
 
     ShareUriItem {
@@ -287,13 +304,13 @@ pub(crate) fn derive_x25519_public_b64url(private_key_b64: &str) -> Option<Strin
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.as_bytes()))
 }
 
-fn reality_public_key(tls:&Value)->Option<String>{
-    json_str(tls,"private_key").and_then(derive_x25519_public_b64url)
-        .or_else(||json_str(tls,"public_key").map(str::to_owned))
+fn reality_public_key(tls: &Value) -> Option<String> {
+    json_str(tls, "private_key").and_then(derive_x25519_public_b64url)
+        .or_else(|| json_str(tls, "public_key").map(str::to_owned))
 }
 
 fn should_allow_insecure(tls: &Value) -> bool {
-    tls.get("allow_insecure").and_then(Value::as_bool)==Some(true)
+    tls.get("allow_insecure").and_then(Value::as_bool) == Some(true)
 }
 
 fn push_security_params(params: &mut Vec<String>, tls: &Value, host: &str, security: &str) {
@@ -346,6 +363,7 @@ fn build_vless_uri(
     tr: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let uuid = sub.id.to_string();
     let encryption = json_str(settings, "encryption").unwrap_or("none");
     let security = detect_security(tls);
@@ -360,7 +378,7 @@ fn build_vless_uri(
     }
     push_transport_params(&mut params, tr, net);
     format!(
-        "vless://{uuid}@{host}:{port}?{}#{encoded_label}",
+        "vless://{uuid}@{authority}:{port}?{}#{encoded_label}",
         params.join("&")
     )
 }
@@ -436,6 +454,7 @@ fn build_trojan_uri(
     tr: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let pw = &sub.sub_token;
     let security = detect_security(tls);
     let net = normalized_uri_network(tr);
@@ -443,7 +462,7 @@ fn build_trojan_uri(
     push_security_params(&mut params, tls, host, security);
     push_transport_params(&mut params, tr, net);
     format!(
-        "trojan://{}@{host}:{port}?{}#{encoded_label}",
+        "trojan://{}@{authority}:{port}?{}#{encoded_label}",
         url_encode(pw),
         params.join("&")
     )
@@ -456,6 +475,7 @@ fn build_shadowsocks_uri(
     settings: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let method = json_str(settings, "method").unwrap_or("2022-blake3-aes-128-gcm");
     let server_pw = json_str(settings, "password").unwrap_or("");
     if method.starts_with("2022-") {
@@ -466,13 +486,13 @@ fn build_shadowsocks_uri(
             format!("{server_pw}:{upsk}")
         };
         format!(
-            "ss://{method}:{}@{host}:{}#{encoded_label}",
+            "ss://{method}:{}@{authority}:{}#{encoded_label}",
             url_encode(&combined_pw),
             ib.port
         )
     } else {
         let encoded = STANDARD.encode(format!("{method}:{}", sub.sub_token));
-        format!("ss://{encoded}@{host}:{}#{encoded_label}", ib.port)
+        format!("ss://{encoded}@{authority}:{}#{encoded_label}", ib.port)
     }
 }
 
@@ -484,6 +504,7 @@ fn build_hysteria2_uri(
     tls: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let pw = &sub.sub_token;
     let sni = first_sni(tls, host);
     let mut params = vec![format!("sni={}", url_encode(&sni)), "alpn=h3".to_owned()];
@@ -503,7 +524,7 @@ fn build_hysteria2_uri(
         params.push(format!("mport={}", url_encode(mport)));
     }
     format!(
-        "hysteria2://{}@{host}:{port}?{}#{encoded_label}",
+        "hysteria2://{}@{authority}:{port}?{}#{encoded_label}",
         url_encode(pw),
         params.join("&")
     )
@@ -517,6 +538,7 @@ fn build_hysteria1_uri(
     tls: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let sni = first_sni(tls, host);
     let up = settings.get("up_mbps").and_then(Value::as_u64).unwrap_or(50);
     let down = settings
@@ -536,7 +558,7 @@ fn build_hysteria1_uri(
     {
         params.push("insecure=1".to_owned());
     }
-    format!("hysteria://{host}:{port}?{}#{encoded_label}", params.join("&"))
+    format!("hysteria://{authority}:{port}?{}#{encoded_label}", params.join("&"))
 }
 
 fn build_tuic_uri(
@@ -547,6 +569,7 @@ fn build_tuic_uri(
     tls: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let uuid = sub.id.to_string();
     let pw = &sub.sub_token;
     let sni = first_sni(tls, host);
@@ -566,7 +589,7 @@ fn build_tuic_uri(
         params.push("allow_insecure=1".to_owned());
     }
     format!(
-        "tuic://{uuid}:{}@{host}:{port}?{}#{encoded_label}",
+        "tuic://{uuid}:{}@{authority}:{port}?{}#{encoded_label}",
         url_encode(pw),
         params.join("&")
     )
@@ -579,6 +602,7 @@ fn build_anytls_uri(
     tls: &Value,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     let sni = first_sni(tls, host);
     let mut params = vec![format!("sni={}", url_encode(&sni))];
     let alpn = parse_csv_or_array(tls, "alpn", "alpn");
@@ -593,7 +617,7 @@ fn build_anytls_uri(
         params.push("insecure=1".to_owned());
     }
     format!(
-        "anytls://{}@{host}:{port}?{}#{encoded_label}",
+        "anytls://{}@{authority}:{port}?{}#{encoded_label}",
         url_encode(&sub.sub_token),
         params.join("&")
     )
@@ -605,8 +629,9 @@ fn build_naive_uri(
     sub: &SubscriptionProfile,
     encoded_label: &str,
 ) -> String {
+    let authority = authority_host(host);
     format!(
-        "naive+https://{}:{}@{host}:{port}?padding=true#{encoded_label}",
+        "naive+https://{}:{}@{authority}:{port}?padding=true#{encoded_label}",
         url_encode(&sub.username),
         url_encode(&sub.sub_token)
     )
@@ -1218,6 +1243,21 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[test]
+    fn ipv6_host_is_bracketed_once_in_share_authorities() {
+        let sub = sample_sub();
+        let mut ib = base_inbound("vless", 443);
+        for address in ["2001:db8::7", "[2001:db8::7]"] {
+            ib.share_host_override = Some(address.to_owned());
+            let host = resolve_share_host(&ib, "example.org", None);
+            assert_eq!(host, "2001:db8::7");
+            let item = build_single_share_uri(host, &sub, &ib);
+            assert!(item.uri.contains("@[2001:db8::7]:443?"));
+        }
+        assert_eq!(authority_host("192.0.2.1"), "192.0.2.1");
+        assert_eq!(authority_host("node.example.org"), "node.example.org");
     }
 
     #[test]

@@ -180,12 +180,13 @@ def run():
     echo.daemon_threads = True
     threading.Thread(target=echo.serve_forever, daemon=True).start()
     password = uuid.uuid4().hex
+    master = uuid.uuid4().hex
     panel = start(
         [bin_dir + "/didvan-server"],
         DIDVAN_LISTEN="127.0.0.1:8888",
         DIDVAN_INIT_USERNAME="labadmin",
         DIDVAN_INIT_PASSWORD=password,
-        DIDVAN_MASTER_KEY=uuid.uuid4().hex,
+        DIDVAN_MASTER_KEY=master,
         DIDVAN_ZURVAN_BIN=core,
         DIDVAN_ZURVAN_TOKEN=core_token,
         THEHOLE_LEDGER="local.ledger",
@@ -228,6 +229,9 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if os.getenv("GOZAR_RECOVERY") == "1":
+        check_ipv6(ib, req)
+        return recovery(panel, master, req, password)
     if xray := os.getenv("GOZAR_XRAY"):
         import reality_lab
 
@@ -337,6 +341,157 @@ def run():
     restarted = start([bin_dir + "/didvan-server"], DIDVAN_LISTEN="127.0.0.1:8888")
     assert restarted.wait(timeout=5) == 1
     print("PASS panel refuses to reopen pinned database without ledger")
+
+
+def check_ipv6(ib, req):
+    from urllib.parse import urlsplit
+
+    class V6(socketserver.ThreadingTCPServer):
+        address_family = socket.AF_INET6
+        daemon_threads = True
+
+    with V6(("::1", 18788), Echo) as echo6:
+        threading.Thread(target=echo6.serve_forever, daemon=True).start()
+        ib6 = call(
+            "/inbounds",
+            dict(
+                ib,
+                tag="v6",
+                listen="::1",
+                port=12346,
+                share_address_strategy="custom",
+                share_host_override="::1",
+            ),
+            201,
+        )
+        u = call("/users", dict(req, username="v6user", inbound_ids=[ib6["id"]]), 201)
+        uid = u["id"]
+        sub = base + "/sub/" + u["sub_token"]
+        raw = s.get(sub + "?format=raw", timeout=3).text.strip()
+        for addr, kind, port in (("::1", 3, 18788), ("127.0.0.1", 1, 18787)):
+            with socket.create_connection(("::1", 12346), timeout=4) as c:
+                payload = os.urandom(65536)
+                c.sendall(
+                    bytes([0])
+                    + uuid.UUID(uid).bytes
+                    + bytes([0, 1])
+                    + port.to_bytes(2, "big")
+                    + bytes([kind])
+                    + socket.inet_pton(
+                        socket.AF_INET6 if kind == 3 else socket.AF_INET, addr
+                    )
+                    + payload
+                )
+                assert exact(c, 2) == bytes(2)
+                assert exact(c, len(payload)) == payload
+                print("PASS IPv6 inbound to", addr, "65536 bytes")
+        sb = s.get(sub + "?format=singbox", timeout=3).json()
+        assert [o["server"] for o in sb["outbounds"] if o["type"] == "vless"] == ["::1"]
+        print("PASS IPv6 sing-box server")
+        assert "@[::1]:12346?" in raw and urlsplit(raw).hostname == "::1"
+        print("PASS IPv6 raw URI")
+
+
+def recovery(panel, master, req, password):
+    import shutil
+    import sqlite3
+
+    with tempfile.TemporaryDirectory() as backup:
+        order = dict(req, operation_id=str(uuid.uuid4()))
+        user = call("/users", order, 201)
+        uid = user["id"]
+        sub = base + "/sub/" + user["sub_token"] + "?format=raw"
+
+        def valid(url):
+            result = s.get(url, timeout=3)
+            return result.ok and uid in result.text
+
+        assert valid(sub)
+        rotated = call("/users/" + uid, {"rotate_token": True}, method="PUT")
+        assert rotated["id"] == uid
+        new_url = base + "/sub/" + rotated["sub_token"] + "?format=raw"
+        assert valid(new_url) and s.get(sub, timeout=3).status_code == 404
+        print("PASS token rotation invalidates old link and retains service ID")
+        headers = {"Authorization": "Bearer " + core_token}
+
+        def ledger():
+            snapshot = s.get(
+                "http://127.0.0.1:9090/api/v1/stats/snapshot",
+                headers=headers,
+                timeout=2,
+            ).json()
+            row = next(x for x in snapshot["users"] if x["name"].startswith(uid + "/"))
+            return (
+                snapshot["runtime_id"],
+                row["bytes_up"] + row["bytes_down"],
+                row["unsettled"],
+            )
+
+        connect(uid, size=65536).close()
+        wait_for(lambda: ledger()[1:] == (131072, 0))
+        state = ledger()
+        revoked = call("/users", dict(req, username="dropuser"), 201)
+        backup_export = call("/system/backups", {}, 201)
+        stale = connect(revoked["id"])
+        call("/users/bulk", {"ids": [revoked["id"]], "action": "delete"}, 204)
+        closed(stale)
+        denied(revoked["id"])
+        call(
+            "/system/backups/restore",
+            {"encrypted_payload": backup_export["encrypted_payload"]},
+            409,
+        )
+        assert not any(u["username"] == "dropuser" for u in call("/users"))
+        print("PASS managed controller refuses stale partial import")
+        call("/zurvan/stop", {})
+        panel.terminate()
+        assert panel.wait(timeout=12) == 0
+        for name in ("didvan.db", "local.ledger"):
+            assert Path(name).is_file()
+            with (
+                sqlite3.connect("file:" + name + "?mode=ro", uri=True) as db,
+                sqlite3.connect(str(Path(backup) / name)) as dest,
+            ):
+                db.backup(dest)
+                assert dest.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        shutil.copy2("zurvan.toml", backup)
+        with tempfile.TemporaryDirectory() as restored:
+            start_time = time.monotonic()
+            shutil.copytree(backup, restored, dirs_exist_ok=True)
+            os.chdir(restored)
+            try:
+                second = start(
+                    [bin_dir + "/didvan-server"],
+                    DIDVAN_LISTEN="127.0.0.1:8888",
+                    DIDVAN_MASTER_KEY=master,
+                    DIDVAN_ZURVAN_BIN=core,
+                    DIDVAN_ZURVAN_TOKEN=core_token,
+                    THEHOLE_LEDGER="local.ledger",
+                )
+                wait_for(lambda: valid(new_url))
+                assert s.get(sub, timeout=3).status_code == 404
+                denied(revoked["id"])
+                assert ledger() == state
+                connect(uid).close()
+                wait_for(lambda: ledger()[1:] == (131136, 0))
+                print(
+                    "PASS consistent SQLite recovery with deleted user denied, token rotation retained and exact usage, recovery_s",
+                    round(time.monotonic() - start_time, 3),
+                )
+                s.cookies.clear()
+                login = call(
+                    "/auth/login", {"username": "labadmin", "password": password}
+                )
+                s.headers.update({"X-CSRF-Token": login["csrf_token"]})
+                assert call("/users", order)["id"] == uid
+                assert (
+                    len([u for u in call("/users") if u["username"] == "labuser"]) == 1
+                )
+                print("PASS order idempotency survives backup and restore")
+                second.terminate()
+                assert second.wait(timeout=12) == 0
+            finally:
+                os.chdir(work)
 
 
 def remote(req, local_only):

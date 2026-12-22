@@ -4,7 +4,7 @@ Public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) for [thehole](htt
 
 ## Release candidate
 
-[Download v0.2.0-rc.2](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0-rc.2) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use matching panel, agent and core versions. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed VLESS includes a Linux REALITY worker tested with Xray 26.12.22 over raw TCP. This candidate is pending endurance and field testing.
+[Download v0.2.0-rc.3](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0-rc.3) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use matching panel, agent and core versions. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed VLESS includes a Linux REALITY worker tested with Xray 26.12.22 over raw TCP. This candidate is pending endurance and field testing.
 
 ## Build and verify
 
@@ -18,7 +18,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 bash packaging/package-release.sh
 ```
 
-The [paired test](https://github.com/l8PYGIT/gozar/blob/v0.2.0-rc.2/tests/lifecycle.py) uses sibling checkouts, Python Requests, iproute2 and Linux user and network namespaces. Run in the Gozar checkout after building both projects. The test only uses loopback. Set `GOZAR_SOAK_SECONDS=259200` for endurance testing and optionally `GOZAR_SOAK_EDGE=1` for the agent path. To run the separate REALITY test, set `GOZAR_XRAY` to an absolute Xray 26.12.22 binary path and leave `GOZAR_SOAK_EDGE` unset. This test needs OpenSSL, Python with TLS 1.3, and the bundled worker. Without a soak duration it tests failure recovery and revocation.
+The [paired test](https://github.com/l8PYGIT/gozar/blob/v0.2.0-rc.3/tests/lifecycle.py) uses sibling checkouts, Python Requests, iproute2 and Linux user and network namespaces. Run in the Gozar checkout after building both projects. The test only uses loopback. Set `GOZAR_SOAK_SECONDS=259200` for endurance testing and optionally `GOZAR_SOAK_EDGE=1` for the agent path. To run the separate REALITY test, set `GOZAR_XRAY` to an absolute Xray 26.12.22 binary path and leave `GOZAR_SOAK_EDGE` unset. This test needs OpenSSL, Python with TLS 1.3, and the bundled worker. Without a soak duration it tests failure recovery and revocation.
 
 ```bash
 unshare --user --map-root-user --net bash -c 'ip link set lo up && python3 -u tests/lifecycle.py target/release ../thehole/target/release/zurvan'
