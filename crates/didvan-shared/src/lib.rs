@@ -794,6 +794,7 @@ pub struct Grant {
 #[derive(Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentSyncResponse {
+    pub previous_lease: Uuid,
     pub lease_id: Uuid,
     pub config_toml: String,
     pub ledger: Uuid,
@@ -959,6 +960,8 @@ pub struct AgentTrafficReportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TrafficSnapshot {
+    #[serde(default)]
+    pub applied_lease: Option<Uuid>,
     #[serde(default)]
     pub durable: bool,
     pub runtime_id: Uuid,

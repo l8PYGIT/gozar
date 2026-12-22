@@ -306,16 +306,17 @@ pub async fn bulk_user_action(
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
     let _lock = state.config_lock.lock().await;
+    let mut users = Vec::new();
     for id in req.ids {
-        let user_opt = state.db.get_user_by_id(id).await?;
-        if user_opt.is_none() {
-            return Err(ApiError::NotFound("user not found".into()));
+        let user = state.db.get_user_by_id(id).await?
+            .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
+        if auth.admin.role == AdminRole::Reseller && user.owner_admin_id != Some(auth.admin.id) {
+            return Err(ApiError::Forbidden("resellers can only manage their own users".into()));
         }
-        if auth.admin.role == AdminRole::Reseller
-            && user_opt.as_ref().and_then(|u| u.owner_admin_id) != Some(auth.admin.id)
-        {
-            return Err(ApiError::Forbidden("resellers can only manage their own users".to_owned()));
-        }
+        users.push(user);
+    }
+    for user in users {
+        let id = user.id;
         match req.action.as_str() {
             "enable" => {
                 let _ = state.db.update_user_status(id, "active").await?;
@@ -327,21 +328,17 @@ pub async fn bulk_user_action(
             }
             "disable" => {
                 let _ = state.db.update_user_status(id, "disabled").await?;
-                if let Some(u) = user_opt {
-                    sync_user_live_remove(&state, &u.username).await?;
-                }
+                sync_user_live_remove(&state, &user.username).await?;
             }
             "reset_traffic" => {
                 state.db.reset_user_traffic(id).await?;
-                if user_opt.is_some_and(|u| u.status == "limited") {
+                if user.status == "limited" {
                     sync_user_live_add(&state, id).await?;
                 }
             }
             "delete" => {
                 let _ = state.db.delete_subscription(id).await?;
-                if let Some(u) = user_opt {
-                    sync_user_live_remove(&state, &u.username).await?;
-                }
+                sync_user_live_remove(&state, &user.username).await?;
             }
             other => {
                 return Err(ApiError::BadRequest(format!("unknown bulk action: {other}")));
@@ -747,6 +744,9 @@ pub async fn agent_heartbeat(
         .await?;
     if !updated {
         return Err(ApiError::NotFound("node not registered".to_owned()));
+    }
+    if !state.db.confirm_policy(node.id, lease.id).await? {
+        return Err(ApiError::Conflict("policy confirmation superseded".into()));
     }
     state.applied.insert(node.id, lease);
     state.update_node_online_users(&req.node_name, req.online_users);
@@ -1182,6 +1182,11 @@ pub async fn user_inbound_bindings(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<Uuid>>, ApiError> {
     auth.require_role(AdminRole::Reseller)?;
+    if auth.admin.role == AdminRole::Reseller
+        && state.db.get_user_by_id(id).await?.and_then(|u| u.owner_admin_id) != Some(auth.admin.id)
+    {
+        return Err(ApiError::Forbidden("user belongs to another owner".into()));
+    }
     let ids = state.db.list_user_inbound_ids(id).await?;
     Ok(Json(ids))
 }
@@ -1220,6 +1225,7 @@ pub async fn traffic_summary(
 
 #[derive(Debug, Deserialize)]
 pub struct LedgerQuery {
+    previous_lease: Uuid,
     ledger: Uuid,
 }
 
@@ -1231,7 +1237,8 @@ pub async fn agent_sync(
     let node = agent_node(&state, &auth).await?;
     let _lock = state.config_lock.lock().await;
     state.db.pin_ledger(node.id, query.ledger).await?;
-    let (doc, lease) = crate::sync::policy(&state, node.id, query.ledger).await?;
+    let (mut doc, lease) = crate::sync::policy(&state, node.id, query.ledger).await?;
+    crate::sync::reserve_policy(&state, node.id, Some(query.previous_lease), &mut doc).await?;
     state.pending.insert(node.id, lease);
     Ok(Json(doc))
 }

@@ -94,12 +94,16 @@ async fn main() {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
 
-        let ledger = match core.snapshot().await {
+        let (ledger, previous_lease) = match core.snapshot().await {
             Ok(snapshot) => {
                 if !snapshot.durable {
                     warn!("durable core required");
                     continue;
                 }
+                let Some(parent) = snapshot.applied_lease else {
+                    warn!("matching managed core version required");
+                    continue;
+                };
                 let id = snapshot.runtime_id;
                 let report = AgentTrafficReportRequest {
                     node_name: args.node_name.clone(),
@@ -117,7 +121,7 @@ async fn main() {
                     warn!(%err, "snapshot rejected, withholding renewal");
                     continue;
                 }
-                id
+                (id, parent)
             }
             Err(err) => {
                 warn!(%err, "cannot read cumulative traffic snapshot");
@@ -125,7 +129,9 @@ async fn main() {
             }
         };
 
-        let mut sync_req = client.get(&sync_url).query(&[("ledger", ledger)]);
+        let mut sync_req = client
+            .get(&sync_url)
+            .query(&[("ledger", ledger), ("previous_lease", previous_lease)]);
         if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
             sync_req = sync_req.bearer_auth(key.trim());
         }
@@ -133,6 +139,7 @@ async fn main() {
             && resp.status().is_success()
             && let Ok(mut sync_data) = resp.json::<AgentSyncResponse>().await
             && sync_data.ledger == ledger
+            && sync_data.previous_lease == previous_lease
         {
             let path = std::path::Path::new(&args.zurvan_config_path);
             let dir = path

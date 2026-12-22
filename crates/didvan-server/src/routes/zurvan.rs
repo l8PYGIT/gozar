@@ -370,8 +370,9 @@ pub async fn remove_user(
 
 pub async fn stats(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<ZurvanStatsResponse>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
     let traffic = state.zurvan.api.query_stats(false).await?;
     Ok(Json(traffic))
 }
@@ -388,8 +389,9 @@ pub async fn kill_session(
 
 pub async fn list_connections(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<Vec<ActiveConnectionView>>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
     let env = state.zurvan.api.list_connections().await;
     let items = match env {
         Ok(e) => e

@@ -161,11 +161,12 @@ fn count_open_fds() -> u64 {
 }
 
 pub async fn ws_handler(
-    _auth: AuthContext,
+    auth: AuthContext,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+) -> Result<impl IntoResponse, crate::error::ApiError> {
+    auth.require_role(didvan_shared::AdminRole::Admin)?;
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state)))
 }
 
 fn event_topic(event: &WsServerEvent) -> &'static str {

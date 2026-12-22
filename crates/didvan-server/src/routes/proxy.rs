@@ -323,10 +323,15 @@ pub async fn delete_inbound(
 
 pub async fn list_outbounds(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<Vec<OutboundRecord>>, ApiError> {
     let _ = state.db.ensure_local_node().await?;
-    let items = state.db.list_outbounds().await?;
+    let mut items = state.db.list_outbounds().await?;
+    if auth.admin.role < AdminRole::Admin {
+        for item in &mut items {
+            "{}".clone_into(&mut item.settings_json);
+        }
+    }
     Ok(Json(items))
 }
 
@@ -622,9 +627,16 @@ pub async fn convert_legacy_config(
 
 pub async fn list_inbound_groups(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
 ) -> Result<Json<Vec<InboundGroupRecord>>, ApiError> {
-    let items = state.db.list_inbound_groups().await?;
+    let mut items = state.db.list_inbound_groups().await?;
+    if auth.admin.role < AdminRole::Admin {
+        for item in &mut items {
+            item.user_ids.clear();
+            item.user_count = 0;
+            item.traffic_used_bytes = 0;
+        }
+    }
     Ok(Json(items))
 }
 

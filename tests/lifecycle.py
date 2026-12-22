@@ -229,6 +229,8 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if os.getenv("GOZAR_ISOLATION") == "1":
+        return isolation(req)
     if os.getenv("GOZAR_RECOVERY") == "1":
         check_ipv6(ib, req)
         return recovery(panel, master, req, password)
@@ -343,6 +345,142 @@ def run():
     print("PASS panel refuses to reopen pinned database without ledger")
 
 
+def isolation(req):
+    def reseller(name):
+        password = uuid.uuid4().hex
+        admin = call(
+            "/admins", {"username": name, "password": password, "role": "reseller"}, 201
+        )
+        session = requests.Session()
+        session.trust_env = False
+        login = session.post(
+            api + "/auth/login",
+            json={"username": name, "password": password},
+            timeout=10,
+        )
+        login.raise_for_status()
+        session.headers.update({"X-CSRF-Token": login.json()["csrf_token"]})
+        return session, admin["id"]
+
+    a, admin_id = reseller("branch-a")
+    b, _ = reseller("branch-b")
+    call(
+        "/resellers/quotas",
+        {
+            "admin_id": admin_id,
+            "max_users": 1,
+            "max_traffic_gb": 4,
+            "credit_balance": 0.0,
+        },
+        method="PUT",
+    )
+
+    def submit(i):
+        return requests.post(
+            api + "/users",
+            json=dict(req, username=f"seat{i}"),
+            cookies=a.cookies.copy(),
+            headers=dict(a.headers),
+            timeout=10,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, range(2)))
+    assert sorted(r.status_code for r in results) == [201, 403], [
+        r.status_code for r in results
+    ]
+    alice = next(r.json() for r in results if r.status_code == 201)
+    bob = b.post(api + "/users", json=dict(req, username="ownerb"), timeout=10)
+    assert bob.status_code == 201, bob.status_code
+    bob = bob.json()
+    print(
+        "PASS concurrent reseller purchases allocate the last available seat exactly once"
+    )
+    target = api + "/users/" + bob["id"]
+    assert a.get(target + "/bindings", timeout=3).status_code == 403
+    assert (
+        a.get(api + "/users/" + alice["id"] + "/bindings", timeout=3).json()
+        == req["inbound_ids"]
+    )
+    assert (
+        a.get(
+            api + "/subscriptions/" + bob["sub_token"] + "/uris", timeout=3
+        ).status_code
+        == 403
+    )
+    assert a.put(target, json={"rotate_token": True}, timeout=3).status_code == 403
+    assert a.delete(api + "/subscriptions/" + bob["id"], timeout=3).status_code == 403
+    assert (
+        a.post(
+            api + "/users/bulk",
+            json={"ids": [alice["id"], bob["id"]], "action": "disable"},
+            timeout=5,
+        ).status_code
+        == 403
+    )
+    for user in [alice, bob]:
+        connect(user["id"]).close()
+    for path in ["/zurvan/stats", "/zurvan/connections", "/config/synthesize"]:
+        assert a.get(api + path, timeout=3).status_code == 403
+    assert (
+        a.get(
+            api + "/users", headers={"Authorization": "invalid"}, timeout=3
+        ).status_code
+        == 401
+    )
+    assert (
+        a.get(
+            api + "/users",
+            headers={"Authorization": "Bearer invalid", "X-API-Key": "invalid"},
+            timeout=3,
+        ).status_code
+        == 401
+    )
+    key = call("/system/api-keys", {"name": "audit-reader", "scope": "read_only"}, 201)[
+        "raw_token"
+    ]
+    assert (
+        requests.post(
+            api + "/auth/logout", headers={"Authorization": "Bearer " + key}, timeout=3
+        ).status_code
+        == 403
+    )
+    print(
+        "PASS tenant isolation, bulk preflight, read-only key and malformed header rejection"
+    )
+
+    def change(i):
+        headers = dict(s.headers)
+        cookies = s.cookies.copy()
+        if i == 2:
+            return requests.post(
+                api + "/users/bulk",
+                json={"ids": [bob["id"]], "action": "disable"},
+                headers=headers,
+                cookies=cookies,
+                timeout=12,
+            ).status_code
+        return requests.put(
+            target,
+            json={"expire_at": "2036-02-01T04:05:06Z"},
+            headers=headers,
+            cookies=cookies,
+            timeout=12,
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(pool.map(change, range(4)))
+    assert codes == [200, 200, 204, 200], codes
+    denied(bob["id"])
+    assert s.get(base + "/sub/" + bob["sub_token"], timeout=3).status_code == 404
+    call("/zurvan/restart", {})
+    denied(bob["id"])
+    connect(alice["id"]).close()
+    print("PASS concurrent expiry updates do not undo revocation after restart")
+    a.close()
+    b.close()
+
+
 def check_ipv6(ib, req):
     from urllib.parse import urlsplit
 
@@ -432,6 +570,11 @@ def recovery(panel, master, req, password):
         state = ledger()
         revoked = call("/users", dict(req, username="dropuser"), 201)
         backup_export = call("/system/backups", {}, 201)
+        with (
+            sqlite3.connect("file:didvan.db?mode=ro", uri=True) as db,
+            sqlite3.connect(str(Path(backup) / "old.db")) as dest,
+        ):
+            db.backup(dest)
         stale = connect(revoked["id"])
         call("/users/bulk", {"ids": [revoked["id"]], "action": "delete"}, 204)
         closed(stale)
@@ -454,6 +597,10 @@ def recovery(panel, master, req, password):
             ):
                 db.backup(dest)
                 assert dest.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        with sqlite3.connect(str(Path(backup) / "local.ledger")) as db:
+            last_lease = db.execute("SELECT value FROM identity WHERE id=2").fetchone()[
+                0
+            ]
         shutil.copy2("zurvan.toml", backup)
         with tempfile.TemporaryDirectory() as restored:
             start_time = time.monotonic()
@@ -490,6 +637,45 @@ def recovery(panel, master, req, password):
                 print("PASS order idempotency survives backup and restore")
                 second.terminate()
                 assert second.wait(timeout=12) == 0
+            finally:
+                os.chdir(work)
+
+        with tempfile.TemporaryDirectory() as old:
+            shutil.copytree(backup, old, dirs_exist_ok=True)
+            shutil.copy2(Path(backup) / "old.db", Path(old) / "didvan.db")
+            os.chdir(old)
+            try:
+                stale_panel = start(
+                    [bin_dir + "/didvan-server"],
+                    DIDVAN_LISTEN="127.0.0.1:8888",
+                    DIDVAN_MASTER_KEY=master,
+                    DIDVAN_ZURVAN_BIN=core,
+                    DIDVAN_ZURVAN_TOKEN=core_token,
+                    THEHOLE_LEDGER="local.ledger",
+                )
+
+                def snapshot():
+                    return s.get(
+                        "http://127.0.0.1:9090/api/v1/stats/snapshot",
+                        headers=headers,
+                        timeout=2,
+                    ).json()
+
+                wait_for(lambda: snapshot()["durable"])
+                wait_for(lambda: s.get(base + "/", timeout=3).ok)
+                initial = snapshot()["applied_lease"]
+                assert initial == last_lease
+                assert not valid(new_url)
+                for _ in range(12):
+                    denied(revoked["id"])
+                    time.sleep(1)
+                assert snapshot()["applied_lease"] == initial and not valid(new_url)
+                assert stale_panel.poll() is None
+                print(
+                    "PASS pre-revocation controller backup cannot renew against newer ledger"
+                )
+                stale_panel.terminate()
+                assert stale_panel.wait(timeout=12) == 0
             finally:
                 os.chdir(work)
 
@@ -556,7 +742,12 @@ def remote(req, local_only):
 
     ledger = edge_snapshot().json()["runtime_id"]
     doc = requests.get(
-        api + "/agent/sync", params={"ledger": ledger}, headers=edge_headers
+        api + "/agent/sync",
+        params={
+            "ledger": ledger,
+            "previous_lease": edge_snapshot().json()["applied_lease"],
+        },
+        headers=edge_headers,
     ).json()
     assert local_only["id"] not in doc["config_toml"]
     assert doc["grants"]["capped"]["limit"] == 64
@@ -639,6 +830,22 @@ def remote(req, local_only):
     wait_for(lambda: usage() == baseline + 131072, 25)
     print("PASS crash recovery and remote usage")
     snapshot = edge_snapshot().json()
+    stale_snapshot = dict(
+        snapshot,
+        users=[dict(item, bytes_up=0, bytes_down=0) for item in snapshot["users"]],
+    )
+    for event in (stale_snapshot, snapshot, stale_snapshot):
+        assert (
+            requests.post(
+                api + "/agent/traffic/snapshot",
+                headers=edge_headers,
+                json={"node_name": node, "snapshot": event},
+                timeout=5,
+            ).status_code
+            == 204
+        )
+    assert usage() == baseline + 131072
+    print("PASS reversed reports cannot roll usage back")
     report = {"node_name": node, "snapshot": snapshot}
     for _ in range(2):
         assert (

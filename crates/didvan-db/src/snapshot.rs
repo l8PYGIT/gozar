@@ -152,6 +152,7 @@ mod tests {
             )
             .await?;
         let mut sample = TrafficSnapshot {
+            applied_lease: None,
             durable: false,
             runtime_id: Uuid::new_v4(),
             users: vec![AgentTrafficDelta {

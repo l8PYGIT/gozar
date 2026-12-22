@@ -154,6 +154,7 @@ pub async fn policy(
         .unwrap_or(60)
         .clamp(15, 120);
     let doc = didvan_shared::AgentSyncResponse {
+        previous_lease: Uuid::nil(),
         lease_id: Uuid::new_v4(),
         config_toml,
         ledger,
@@ -173,12 +174,43 @@ pub async fn synthesize_current_config(state: &AppState) -> Result<String, ApiEr
     Ok(policy(state, id, Uuid::nil()).await?.0.config_toml)
 }
 
-pub async fn renew_local(state: &AppState, ledger: Uuid) -> Result<i64, ApiError> {
+pub async fn reserve_policy(
+    state: &AppState,
+    node: Uuid,
+    parent: Option<Uuid>,
+    doc: &mut didvan_shared::AgentSyncResponse,
+) -> Result<(), ApiError> {
+    let previous =
+        parent.ok_or_else(|| ApiError::Conflict("upgrade core before renewal".into()))?;
+    if !state
+        .db
+        .offer_policy(node, doc.ledger, previous, doc.lease_id)
+        .await?
+    {
+        state.applied.remove(&node);
+        state.pending.remove(&node);
+        return Err(ApiError::Conflict(
+            "controller and ledger policy history diverged".into(),
+        ));
+    }
+    doc.previous_lease = previous;
+    Ok(())
+}
+
+pub async fn renew_local(
+    state: &AppState,
+    ledger: Uuid,
+    parent: Option<Uuid>,
+) -> Result<i64, ApiError> {
     let id = state.db.ensure_local_node().await?;
     state.db.pin_ledger(id, ledger).await?;
     let (mut doc, lease) = policy(state, id, ledger).await?;
     doc.config_toml = state.zurvan.api.local_config(&doc.config_toml, true)?;
+    reserve_policy(state, id, parent, &mut doc).await?;
     let gen_id = state.zurvan.api.apply_policy(&doc).await?;
+    if !state.db.confirm_policy(id, doc.lease_id).await? {
+        return Err(ApiError::Conflict("policy confirmation superseded".into()));
+    }
     state.applied.insert(id, lease);
     Ok(i64::try_from(gen_id).unwrap_or(i64::MAX))
 }
@@ -188,7 +220,7 @@ pub async fn apply_local(state: &AppState) -> Result<i64, ApiError> {
     if !snapshot.durable {
         return Err(ApiError::Conflict("core has no persistent ledger".into()));
     }
-    renew_local(state, snapshot.runtime_id).await
+    renew_local(state, snapshot.runtime_id, snapshot.applied_lease).await
 }
 
 fn io_error(err: &std::io::Error) -> ApiError {

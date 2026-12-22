@@ -22,7 +22,7 @@ impl Allocation {
 
 impl Database {
     pub async fn pin_ledger(&self, node: Uuid, ledger: Uuid) -> Result<(), DbError> {
-        sqlx::query("INSERT OR IGNORE INTO node_ledgers VALUES(?,?)")
+        sqlx::query("INSERT OR IGNORE INTO node_ledgers(node_id,ledger) VALUES(?,?)")
             .bind(node.to_string())
             .bind(ledger.to_string())
             .execute(self.pool())
@@ -40,6 +40,38 @@ impl Database {
             ));
         }
         Ok(())
+    }
+
+    pub async fn offer_policy(
+        &self,
+        node: Uuid,
+        ledger: Uuid,
+        parent: Uuid,
+        next: Uuid,
+    ) -> Result<bool, DbError> {
+        let changed = sqlx::query(
+            "UPDATE node_ledgers SET confirmed=?3, offered=?4
+             WHERE node_id=?1 AND ledger=?2 AND (confirmed=?3 OR offered=?3)",
+        )
+        .bind(node.to_string())
+        .bind(ledger.to_string())
+        .bind(parent.to_string())
+        .bind(next.to_string())
+        .execute(self.pool())
+        .await?;
+        Ok(changed.rows_affected() == 1)
+    }
+
+    pub async fn confirm_policy(&self, node: Uuid, lease: Uuid) -> Result<bool, DbError> {
+        let changed = sqlx::query(
+            "UPDATE node_ledgers SET confirmed=offered, offered=NULL
+             WHERE node_id=?1 AND offered=?2",
+        )
+        .bind(node.to_string())
+        .bind(lease.to_string())
+        .execute(self.pool())
+        .await?;
+        Ok(changed.rows_affected() == 1)
     }
 
     pub async fn set_edge_inbounds(&self, node: Uuid, ids: &[Uuid]) -> Result<(), DbError> {

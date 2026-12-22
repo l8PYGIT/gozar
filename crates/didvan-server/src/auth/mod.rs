@@ -42,22 +42,19 @@ impl AuthContext {
 }
 
 pub fn extract_raw_token(parts: &Parts, jar: &CookieJar) -> Option<(String, bool)> {
-    if let Some(api_key) = parts.headers.get(API_KEY_HEADER_NAME)
-        && let Ok(text) = api_key.to_str()
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return Some((trimmed.to_owned(), false));
-        }
+    let keys = parts.headers.get_all(API_KEY_HEADER_NAME);
+    let auth = parts.headers.get_all(AUTHORIZATION);
+    if keys.iter().count() + auth.iter().count() > 1 {
+        return None;
     }
-    if let Some(auth) = parts.headers.get(AUTHORIZATION)
-        && let Ok(text) = auth.to_str()
-        && let Some(token) = text.strip_prefix("Bearer ")
-    {
-        let trimmed = token.trim();
-        if !trimmed.is_empty() {
-            return Some((trimmed.to_owned(), false));
-        }
+    if let Some(value) = keys.iter().next() {
+        let key = value.to_str().ok()?.trim();
+        return key.starts_with("dv_live_").then(|| (key.to_owned(), false));
+    }
+    if let Some(value) = auth.iter().next() {
+        let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
+        return (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty())
+            .then(|| (token.trim().to_owned(), false));
     }
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
         let v = cookie.value().trim();
@@ -90,35 +87,16 @@ pub async fn resolve_auth_from_api_key(
         .name
         .strip_prefix("edge:")
         .and_then(|id| uuid::Uuid::parse_str(id).ok());
-    if key_rec.created_by.is_none() {
+    let Some(owner_id) = key_rec.created_by else {
+        return Ok(None);
+    };
+    let Some(mut admin) = state.db.get_admin_by_id(owner_id).await? else {
+        return Ok(None);
+    };
+    if !admin.is_active || (key_rec.name.starts_with("edge:") && edge.is_none()) {
         return Ok(None);
     }
-
-    let admin = if let Some(owner_id) = key_rec.created_by
-        && let Some(mut owner) = state.db.get_admin_by_id(owner_id).await?
-    {
-        if !owner.is_active {
-            return Ok(None);
-        }
-        if owner.role > scope_role {
-            owner.role = scope_role;
-        }
-        owner
-    } else {
-        AdminRecord {
-            id: key_rec.id,
-            username: format!("apikey:{}", key_rec.name),
-            password_hash: String::new(),
-            role: scope_role,
-            totp_secret_enc: None,
-            totp_enabled: false,
-            recovery_codes_enc: None,
-            is_active: true,
-            last_login_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        }
-    };
+    admin.role = admin.role.min(scope_role);
 
     Ok(Some(AuthContext {
         admin,
@@ -197,6 +175,9 @@ impl FromRequestParts<AppState> for AuthContext {
             ));
         }
         let is_mutating = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        if is_mutating && ctx.scope.as_deref() == Some("read_only") && ctx.edge.is_none() {
+            return Err(ApiError::Forbidden("read-only credential".into()));
+        }
         if is_mutating && used_cookie {
             let header_csrf = parts
                 .headers

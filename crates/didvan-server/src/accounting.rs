@@ -185,7 +185,7 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
                             sync_inbounds |= !disabled.is_empty();
                             if crate::sync::managed()
                                 && let Err(err) =
-                                    crate::sync::renew_local(&state, stats.runtime_id).await
+                                    crate::sync::renew_local(&state, stats.runtime_id, stats.applied_lease).await
                             {
                                 tracing::error!(%err,"lease renewal failed");
                             }
