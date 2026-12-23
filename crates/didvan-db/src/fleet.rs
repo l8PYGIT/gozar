@@ -11,6 +11,10 @@ pub struct Allocation {
 }
 
 impl Allocation {
+    pub fn raw_ceiling(&self, total: i64) -> i64 {
+        total / self.parts + i64::from(self.part < total % self.parts)
+    }
+
     pub fn ceiling(&self, total: i64) -> Option<i64> {
         if total == 0 {
             return None;

@@ -45,7 +45,21 @@ impl Database {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut disabled = Vec::new();
         let mut total = (0_u64, 0_u64);
+        let actual = snapshot.raw_users.as_deref().unwrap_or(&snapshot.users);
+        if actual.len() != snapshot.users.len() {
+            return Err(DbError::InvalidData("incomplete raw traffic report".into()));
+        }
+        let mut raw = std::collections::HashMap::new();
+        for item in actual {
+            if raw.insert(&item.name, item).is_some() {
+                return Err(DbError::InvalidData("duplicate traffic account".into()));
+            }
+        }
         for item in &snapshot.users {
+            let source = raw
+                .remove(&item.name)
+                .ok_or_else(|| DbError::InvalidData("missing raw account".into()))?;
+            let (rx, tx_bytes) = advance(&mut tx, &runtime, "raw", source).await?;
             let resolved = if snapshot.durable {
                 let (account, epoch) = item
                     .name
@@ -59,14 +73,20 @@ impl Database {
                 Some(item.name.clone())
             };
             let (up, down) = advance(&mut tx, &runtime, "user", item).await?;
-            if (up, down) == (0, 0) {
+            if (up, down, rx, tx_bytes) == (0, 0, 0, 0) {
                 continue;
             }
-            total.0 = total.0.saturating_add(up);
-            total.1 = total.1.saturating_add(down);
+            total.0 = total.0.saturating_add(rx);
+            total.1 = total.1.saturating_add(tx_bytes);
             let Some(name) = resolved else { continue };
-            if let Some((id, status, limit, used)) =
-                Self::record_user_traffic_delta(&mut tx, &name, up, down).await?
+            if let Some((id, status, limit, used)) = Self::record_user_traffic_delta(
+                &mut tx,
+                &name,
+                up,
+                down,
+                rx.saturating_add(tx_bytes),
+            )
+            .await?
                 && status == "active"
                 && limit > 0
                 && used >= limit
@@ -152,6 +172,7 @@ mod tests {
             )
             .await?;
         let mut sample = TrafficSnapshot {
+            raw_users: None,
             applied_lease: None,
             durable: false,
             runtime_id: Uuid::new_v4(),
@@ -163,6 +184,10 @@ mod tests {
             }],
             inbounds: vec![],
         };
+        db.set_rate("users", user.id, Some(50), Some(200)).await?;
+        let mut raw = sample.users.clone();
+        raw[0].bytes_up = 130;
+        sample.raw_users = Some(raw);
         assert!(db.apply_snapshot(Some("unknown"), &sample).await.is_err());
         assert_eq!(
             db.get_user_by_id(user.id)
@@ -173,6 +198,10 @@ mod tests {
         );
         db.apply_snapshot(None, &sample).await?;
         db.apply_snapshot(None, &sample).await?;
+        let rates = db.rates().await?;
+        assert_eq!(rates.raw[&user.id], 140);
+        assert_eq!(rates.users[&user.id], 50);
+        assert_eq!(rates.limits[&user.id], 200);
         sample.users[0].bytes_up = 20;
         sample.users[0].bytes_down = 15;
         db.apply_snapshot(None, &sample).await?;

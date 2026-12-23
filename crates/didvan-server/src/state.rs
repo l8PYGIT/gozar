@@ -52,7 +52,12 @@ impl Lease {
             users: doc
                 .grants
                 .values()
-                .map(|g| (g.account, g.inbounds.clone()))
+                .map(|g| {
+                    (
+                        g.account,
+                        g.inbounds.iter().chain(g.rates.keys()).cloned().collect(),
+                    )
+                })
                 .collect(),
             profiles: inbounds
                 .iter()

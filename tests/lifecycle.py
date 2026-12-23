@@ -221,6 +221,43 @@ def check_portal(prefix):
         assert s.get(base + "/nodes", timeout=5).status_code == 404
 
 
+def weighted(req, ib):
+    node = next(n for n in call("/nodes") if n["is_local"])
+
+    def set_rate(kind, target, rate, cap=None, status=204):
+        call("/traffic-rates", dict(kind=kind, id=target, rate_pct=rate, raw_limit=cap), status, "PUT")
+
+    set_rate("nodes", node["id"], 150)
+    set_rate("inbounds", ib["id"], 50)
+    set_rate("inbounds", ib["id"], 1001, status=400)
+    second = call("/inbounds", dict(ib, tag="regular", port=12346), 201)
+    order = dict(req, operation_id=str(uuid.uuid4()), inbound_ids=[ib["id"], second["id"]])
+    uid = call("/users", order, 201)["id"]
+
+    def verify(charged, raw):
+        def synced():
+            actual = call("/traffic-rates")["raw"][uid]
+            user = next(u for u in call("/users") if u["id"] == uid)
+            return actual == raw and user["traffic_used_bytes"] == charged
+        wait_for(synced, 24)
+
+    connect(uid, size=100).close()
+    connect(uid, port=12346, size=50).close()
+    verify(250, 300)
+    set_rate("users", uid, 0, 500)
+    call("/users/" + uid, {"traffic_limit_bytes": 5000001}, method="PUT")
+    connect(uid, size=100).close()
+    verify(250, 500)
+    denied(uid)
+    top_up = dict(traffic_limit_bytes=5000002, rate_pct=200, add_raw_bytes=100)
+    for _ in range(2):
+        call("/users/" + uid + "/rated", top_up, method="PUT")
+    assert call("/traffic-rates")["limits"][uid] == 600
+    connect(uid, size=50).close()
+    verify(450, 600)
+    print("PASS mixed node and inbound rates, free cap, prospective subscription override")
+
+
 def run():
     socketserver.ThreadingTCPServer.request_queue_size = 64
     echo = socketserver.ThreadingTCPServer(("127.0.0.1", 18787), Echo)
@@ -279,6 +316,8 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if os.getenv("GOZAR_WEIGHTED") == "1":
+        return weighted(req, ib)
     if os.getenv("GOZAR_ISOLATION") == "1":
         return isolation(req)
     if os.getenv("GOZAR_RECOVERY") == "1":

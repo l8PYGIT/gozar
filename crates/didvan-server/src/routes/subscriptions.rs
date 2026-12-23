@@ -183,6 +183,8 @@ pub async fn create_subscription(
         State(state.clone()),
         auth,
         Json(didvan_shared::CreateUserRequest {
+            rate_pct: None,
+            raw_limit: None,
             node_ids: Vec::new(),
             operation_id: None,
             lifetime_seconds: None,

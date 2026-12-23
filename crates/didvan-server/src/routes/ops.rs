@@ -226,12 +226,79 @@ async fn bind_user(
     Ok(())
 }
 
+fn validate_subscription_rate(
+    auth: &AuthContext,
+    owner: Option<Uuid>,
+    rate: Option<u16>,
+    cap: Option<i64>,
+) -> Result<(), ApiError> {
+    if rate.is_none() && cap.is_none() {
+        return Ok(());
+    }
+    if auth.scope.as_deref() == Some("provisioning") {
+        auth.require_role(AdminRole::Admin)?;
+        if owner != Some(auth.admin.id) {
+            return Err(ApiError::Forbidden(
+                "Subscription belongs to another owner".into(),
+            ));
+        }
+    } else {
+        auth.require_role(AdminRole::SuperAdmin)?;
+    }
+    validate_rate(rate, cap)
+}
+
+fn validate_rate(rate: Option<u16>, cap: Option<i64>) -> Result<(), ApiError> {
+    if !crate::sync::managed() || rate.is_some_and(|r| r > 1000) || cap.is_some_and(|v| v <= 0) {
+        return Err(ApiError::BadRequest(
+            "Managed core, 0–1000 percent and positive raw cap required".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn traffic_rates(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<didvan_db::rating::Rates>, ApiError> {
+    auth.require_role(AdminRole::SuperAdmin)?;
+    Ok(Json(state.db.rates().await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateChange {
+    kind: String,
+    id: Uuid,
+    rate_pct: Option<u16>,
+    raw_limit: Option<i64>,
+}
+
+pub async fn set_rate(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(change): Json<RateChange>,
+) -> Result<StatusCode, ApiError> {
+    auth.require_role(AdminRole::SuperAdmin)?;
+    validate_rate(change.rate_pct, change.raw_limit)?;
+    if change.kind != "users" && change.raw_limit.is_some() {
+        return Err(ApiError::BadRequest("raw cap is per subscription".into()));
+    }
+    let _lock = state.config_lock.lock().await;
+    state
+        .db
+        .set_rate(&change.kind, change.id, change.rate_pct, change.raw_limit)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn create_user(
     State(state): State<AppState>,
     auth: AuthContext,
     Json(req): Json<CreateUserRequest>,
 ) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
     auth.require_role(AdminRole::Reseller)?;
+    validate_subscription_rate(&auth, Some(auth.admin.id), req.rate_pct, req.raw_limit)?;
     let username = req.username.trim();
     if username.len() < 2
         || username.len() > 64
@@ -277,6 +344,12 @@ pub async fn create_user(
         .await?;
     let result = async {
         bind_user(&state, &auth, &req, &mut created).await?;
+        if req.rate_pct.is_some() || req.raw_limit.is_some() {
+            state
+                .db
+                .set_rate("users", created.id, req.rate_pct, req.raw_limit)
+                .await?;
+        }
         state
             .db
             .activate_user(
@@ -1156,6 +1229,19 @@ fn validate_status(req: &UpdateUserRequest) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn updated_expiry(
+    req: &UpdateUserRequest,
+    existing: &UserRecord,
+) -> Result<Option<chrono::DateTime<Utc>>, ApiError> {
+    if req.clear_expiry.unwrap_or(false) {
+        if req.expire_at.is_some() || req.expire_days.is_some() {
+            return Err(ApiError::BadRequest("conflicting expiry instructions".into()));
+        }
+        return Ok(None);
+    }
+    Ok(expiry(req.expire_days, req.expire_at)?.or(existing.expire_at))
+}
+
 pub async fn update_user(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1172,6 +1258,12 @@ pub async fn update_user(
     if auth.admin.role == AdminRole::Reseller && existing.owner_admin_id != Some(auth.admin.id) {
         return Err(ApiError::Forbidden("resellers can only update their own users".to_owned()));
     }
+    validate_subscription_rate(
+        &auth,
+        existing.owner_admin_id,
+        req.rate_pct,
+        req.add_raw_bytes,
+    )?;
     let limit_bytes = exact_limit(req.traffic_limit_gb, req.traffic_limit_bytes)?;
     if auth.admin.role == AdminRole::Reseller
         && let Some(new_limit) = limit_bytes
@@ -1190,16 +1282,7 @@ pub async fn update_user(
         }
     }
     validate_status(&req)?;
-    let expire_at = if req.clear_expiry.unwrap_or(false) {
-        if req.expire_at.is_some() || req.expire_days.is_some() {
-            return Err(ApiError::BadRequest(
-                "conflicting expiry instructions".into(),
-            ));
-        }
-        None
-    } else {
-        expiry(req.expire_days, req.expire_at)?.or(existing.expire_at)
-    };
+    let expire_at = updated_expiry(&req, &existing)?;
     let new_token = req.rotate_token.unwrap_or(false).then(password::generate_token);
     let mut updated = state
         .db
@@ -1212,6 +1295,8 @@ pub async fn update_user(
             req.ip_limit,
             req.reset_strategy.as_deref(),
             new_token.as_deref(),
+            req.rate_pct,
+            req.add_raw_bytes,
         )
         .await?
         .ok_or_else(|| ApiError::NotFound("user not found".to_owned()))?;

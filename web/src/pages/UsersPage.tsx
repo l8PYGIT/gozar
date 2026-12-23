@@ -192,6 +192,8 @@ export function UsersPage() {
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
+  const [factor, setFactor] = useState("");
+  const [rawCap, setRawCap] = useState("");
   const [limitGb, setLimitGb] = useState("100");
   const [lifetime,setLifetime]=useState("");
   const [creating,setCreating]=useState(false);
@@ -279,6 +281,8 @@ export function UsersPage() {
   const openCreateModal = () => {
     operation.current={payload:"",id:""};
     setChosenNodes([]);
+    setFactor("");
+    setRawCap("");
     setChosenGroupIds(new Set());
     setErrorMsg(null);
     setChosenInbounds(new Set((inbounds ?? []).filter((i) => i.is_enabled && i.allow_all_users).map((i) => i.id)));
@@ -329,6 +333,8 @@ export function UsersPage() {
         }
       }
       const payload = {
+        rate_pct: factor === "" ? undefined : Math.round(Number(factor) * 100),
+        raw_limit: rawCap === "" ? undefined : quotaBytes(rawCap),
         node_ids: chosenNodes,
         username,
         email: email.trim() || null,
@@ -1254,6 +1260,23 @@ export function UsersPage() {
 
                 {!onHold && <label className="block text-xs">{fleet.fa?"مدت به ساعت (اختیاری، جایگزین تاریخ پایان)":"Lifetime hours (optional, overrides date)"}
                   <Input type="number" min={1} value={lifetime} onChange={e=>setLifetime(e.target.value)}/></label>}
+                {fleet.writable && (
+                  <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                    <label className="space-y-1">
+                      {fleet.fa ? "ضریب اشتراک (۰ تا ۱۰)" : "Subscription multiplier (0–10)"}
+                      <Input type="number" dir="ltr" step=".01" min="0" max="10" value={factor}
+                        onChange={e => setFactor(e.target.value)} placeholder={fleet.fa ? "از اینباند یا نود" : "Inherit"}/>
+                    </label>
+                    <label className="space-y-1">
+                      {fleet.fa ? "سقف مصرف واقعی (GiB)" : "Raw cap (GiB)"}
+                      <Input type="number" dir="ltr" step="any" min="0.000000001" value={rawCap}
+                        onChange={e => setRawCap(e.target.value)} placeholder={fleet.fa ? "نامحدود" : "Unlimited"}/>
+                    </label>
+                    {factor !== "" && Number(factor) === 0 && !rawCap && <p className="text-[#F08700] sm:col-span-2">
+                      {fleet.fa ? "مصرف بدون کسر از سهمیه و بدون سقف واقعی خواهد بود." : "Traffic is free with no raw cap."}
+                    </p>}
+                  </div>
+                )}
                 <ClientTargets fleet={fleet} selected={chosenNodes} onChange={setChosenNodes}/>
                 <InlineAlert message={errorMsg}/>
                 <div className="flex justify-end gap-2 pt-2">

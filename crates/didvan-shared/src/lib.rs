@@ -699,6 +699,10 @@ pub struct UserRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CreateUserRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_pct: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_limit: Option<i64>,
     pub operation_id: Option<Uuid>,
     pub lifetime_seconds: Option<i64>,
     #[serde(default)]
@@ -721,6 +725,8 @@ pub struct CreateUserRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UpdateUserRequest {
+    pub rate_pct: Option<u16>,
+    pub add_raw_bytes: Option<i64>,
     pub expire_at: Option<DateTime<Utc>>,
     pub clear_expiry: Option<bool>,
     pub traffic_limit_bytes: Option<u64>,
@@ -787,6 +793,10 @@ pub struct CreatePasskeyRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Grant {
+    #[serde(default)]
+    pub rates: std::collections::BTreeMap<String, u16>,
+    #[serde(default)]
+    pub raw_limit: Option<i64>,
     pub account: Uuid,
     pub epoch: Uuid,
     pub limit: Option<i64>,
@@ -963,6 +973,8 @@ pub struct AgentTrafficReportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TrafficSnapshot {
+    #[serde(default)]
+    pub raw_users: Option<Vec<AgentTrafficDelta>>,
     #[serde(default)]
     pub applied_lease: Option<Uuid>,
     #[serde(default)]

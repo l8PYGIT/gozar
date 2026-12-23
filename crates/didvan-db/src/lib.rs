@@ -1,3 +1,4 @@
+pub mod rating;
 pub mod fleet;
 pub mod ops;
 pub mod proxy;

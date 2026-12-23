@@ -1,4 +1,5 @@
 import {
+  Percent,
   BookOpen,
   ChevronDown,
   Command as CommandIcon,
@@ -73,6 +74,7 @@ const NAV_GROUPS: NavGroup[] = [
     icon: Users,
   },
   {id:"subscriptions",path:"/subscriptions",labelKey:"nav.subscriptions",icon:Layers},
+  {id:"rates",path:"/traffic-rates",labelKey:"nav.rates",icon:Percent},
   {
     id: "zurvan",
     path: "/zurvan",
@@ -171,6 +173,7 @@ export function AppShell({
     return (
       <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto overflow-x-hidden">
         {NAV_GROUPS.map((group) => {
+          if (group.id==="rates" && admin.role!=="super_admin") return null;
           const Icon = group.icon;
           const hasChildren = Boolean(group.children && group.children.length > 0);
           const isGroupOpen = Boolean(openGroups[group.id]);

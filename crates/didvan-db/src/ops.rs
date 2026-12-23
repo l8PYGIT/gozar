@@ -453,6 +453,8 @@ impl Database {
         ip_limit: Option<i32>,
         reset_strategy: Option<&str>,
         new_sub_token: Option<&str>,
+        rate_pct: Option<u16>,
+        add_raw_bytes: Option<i64>,
     ) -> Result<Option<didvan_shared::UserRecord>, DbError> {
         let Some(existing) = self.get_user_by_id(id).await? else {
             return Ok(None);
@@ -466,10 +468,15 @@ impl Database {
         let next_reset = reset_strategy.unwrap_or(&existing.reset_strategy);
         let next_token = new_sub_token.unwrap_or(&existing.sub_token);
 
+        let top_up = add_raw_bytes.filter(|_| {
+            next_limit != existing.traffic_limit_bytes || expire_at != existing.expire_at
+        });
         sqlx::query(
             "UPDATE users SET email = ?1, status = ?2, traffic_limit_bytes = ?3, \
              expire_at = ?4, ip_limit = ?5, reset_strategy = ?6, sub_token = ?7, \
-             updated_at = ?8 WHERE id = ?9",
+             updated_at = ?8, rate_pct = COALESCE(?10, rate_pct),
+             raw_limit = CASE WHEN ?11 IS NULL THEN raw_limit
+               ELSE MAX(COALESCE(raw_limit,0),raw_used)+?11 END WHERE id = ?9",
         )
         .bind(next_email.as_deref())
         .bind(next_status)
@@ -480,6 +487,8 @@ impl Database {
         .bind(next_token)
         .bind(&now)
         .bind(id.to_string())
+        .bind(rate_pct.map(i64::from))
+        .bind(top_up)
         .execute(self.pool())
         .await?;
 
@@ -534,7 +543,7 @@ impl Database {
             }
             let now_str = now.to_rfc3339();
             let u_res = sqlx::query(
-                "UPDATE users SET traffic_used_bytes = 0, \
+                "UPDATE users SET traffic_used_bytes = 0, raw_used=0, \
                  status = CASE WHEN status = 'limited' THEN 'active' ELSE status END, \
                  updated_at = ?1 WHERE reset_strategy = ?2",
             )
@@ -713,7 +722,7 @@ impl Database {
     pub async fn reset_user_traffic(&self, id: Uuid) -> Result<bool, DbError> {
         let now = Utc::now().to_rfc3339();
         let res = sqlx::query(
-            "UPDATE users SET traffic_used_bytes = 0, status = CASE WHEN status = 'limited' THEN 'active' ELSE status END, updated_at = ?1 WHERE id = ?2",
+            "UPDATE users SET traffic_used_bytes = 0, raw_used=0, status = CASE WHEN status = 'limited' THEN 'active' ELSE status END, updated_at = ?1 WHERE id = ?2",
         )
         .bind(&now)
         .bind(id.to_string())
@@ -727,6 +736,7 @@ impl Database {
         username: &str,
         bytes_up: u64,
         bytes_down: u64,
+        actual: u64,
     ) -> Result<Option<(Uuid, String, i64, i64)>, DbError> {
         let delta = i64::try_from(bytes_up.saturating_add(bytes_down)).unwrap_or(i64::MAX);
         let now = Utc::now();
@@ -741,7 +751,7 @@ impl Database {
         if let Some(hr) = hold_row {
             let st: String = hr.try_get("status")?;
             let hold_secs: Option<i64> = hr.try_get("on_hold_duration_secs")?;
-            if st == "on_hold" && delta > 0 {
+            if st == "on_hold" && actual > 0 {
                 let id_s: String = hr.try_get("id")?;
                 let exp = hold_secs
                     .filter(|&s| s > 0)
@@ -758,11 +768,12 @@ impl Database {
         }
 
         sqlx::query(
-            "UPDATE users SET traffic_used_bytes = traffic_used_bytes + ?1, updated_at = ?2 WHERE username = ?3",
+            "UPDATE users SET traffic_used_bytes = traffic_used_bytes + ?1, raw_used=raw_used+?4, updated_at = ?2 WHERE username = ?3",
         )
         .bind(delta)
         .bind(&now_str)
         .bind(username)
+        .bind(i64::try_from(actual).map_err(|_|DbError::InvalidData("raw traffic overflow".into()))?)
         .execute(&mut *conn)
         .await?;
 

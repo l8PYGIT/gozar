@@ -749,6 +749,8 @@ export interface ResellerQuotaView {
 export const opsApi = {
   listUsers: () => apiFetch<UserRecord[]>("/users"),
   createUser: (req: {
+    rate_pct?: number;
+    raw_limit?: number;
     node_ids?: string[];
     username: string;
     email?: string | null;

@@ -107,6 +107,7 @@ pub async fn policy(
         inbounds.retain(|i| edges.contains(&i.id) && i.protocol == "vless");
     }
     let allocations = state.db.allocations(node).await?;
+    let rates = state.db.rates().await?;
     let outbounds = state.db.list_outbounds().await?;
     let rules = state.db.list_routing_rules().await?;
     let rule_sets = state.db.list_rule_sets().await?;
@@ -129,13 +130,26 @@ pub async fn policy(
             let entry = grants
                 .entry(u.username.clone())
                 .or_insert_with(|| didvan_shared::Grant {
+                    rates: std::collections::BTreeMap::new(),
+                    raw_limit: rates
+                        .limits
+                        .get(&u.id)
+                        .map(|cap| allocation.raw_ceiling(*cap)),
                     account: u.id,
                     epoch: allocation.epoch,
                     limit: allocation.ceiling(u.traffic_limit_bytes),
                     expires: u.expire_at.map(|t| t.timestamp()),
                     inbounds: Vec::new(),
                 });
-            entry.inbounds.push(ib.tag.clone());
+            entry
+                .rates
+                .insert(ib.tag.clone(), rates.resolve(u.id, ib.id, node));
+        }
+    }
+    for grant in grants.values_mut() {
+        if grant.raw_limit.is_none() && grant.rates.values().all(|r| *r == 100) {
+            grant.inbounds = grant.rates.keys().cloned().collect();
+            grant.rates.clear();
         }
     }
     let config_toml = synthesize_zurvan_toml(

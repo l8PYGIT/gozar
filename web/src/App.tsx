@@ -82,6 +82,7 @@ const UsersPage = lazyWithReload(() =>
 const NodesPage = lazyWithReload(() =>
   import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })),
 );
+const RatesPage = lazyWithReload(() => import("@/pages/RatesPage").then(m=>({default:m.RatesPage})));
 const SubscriptionsPage = lazyWithReload(() => import("@/pages/SubscriptionsPage").then(m=>({default:m.SubscriptionsPage})));
 const OperationsPage = lazyWithReload(() =>
   import("@/pages/OperationsPage").then((m) => ({ default: m.OperationsPage })),
@@ -217,6 +218,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     if (pathname === "/outbounds") return <OutboundsPage />;
     if (pathname === "/routing") return <RoutingPage />;
     if (pathname === "/config") return <ConfigIdePage />;
+    if (pathname === "/traffic-rates") return <RatesPage />;
     if (pathname === "/subscriptions") return <SubscriptionsPage />;
     if (pathname === "/users") return <UsersPage />;
     if (pathname === "/nodes") return <NodesPage />;
@@ -292,6 +294,7 @@ const groupsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/group
 const outboundsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/outbounds", component: () => null });
 const routingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/routing", component: () => null });
 const configRoute = createRoute({ getParentRoute: () => rootRoute, path: "/config", component: () => null });
+const ratesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/traffic-rates", component: () => null });
 const subscriptionsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/subscriptions", component: () => null });
 const usersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/users", component: () => null });
 const nodesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/nodes", component: () => null });
@@ -312,6 +315,7 @@ const routeTree = rootRoute.addChildren([
   outboundsRoute,
   routingRoute,
   configRoute,
+  ratesRoute,
   subscriptionsRoute,
   usersRoute,
   nodesRoute,

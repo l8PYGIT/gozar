@@ -122,6 +122,8 @@ pub fn api_router() -> Router<AppState> {
             get(subscriptions::subscription_uris),
         )
         .route("/users", get(ops::list_users).post(ops::create_user))
+        .route("/users/rated", post(ops::create_user))
+        .route("/users/{id}/rated", put(ops::update_user))
         .route("/users/{id}", put(ops::update_user))
         .route("/users/{id}/bindings", get(ops::user_inbound_bindings))
         .route("/users/bulk", post(ops::bulk_user_action))
@@ -145,6 +147,7 @@ pub fn api_router() -> Router<AppState> {
             "/notifications/{id}/test",
             post(ops::test_notification_channel),
         )
+        .route("/traffic-rates", get(ops::traffic_rates).put(ops::set_rate))
         .route("/nodes", get(ops::list_nodes).post(ops::create_node))
         .route(
             "/nodes/assignments",
