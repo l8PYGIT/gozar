@@ -1,3 +1,4 @@
+import { CoreInventory } from "@/components/core-inventory";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
@@ -280,6 +281,7 @@ export function ZurvanPage() {
           )}
         </Card>
       </motion.div>
+      <CoreInventory/>
     </motion.div>
   );
 }

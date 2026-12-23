@@ -1,3 +1,4 @@
+import { useInboundTargets } from "@/components/fleet";
 import Editor from "@monaco-editor/react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -311,6 +312,7 @@ export function InboundEditorModal({
   onSaved,
 }: InboundEditorModalProps) {
   const { t } = useI18n();
+  const targets = useInboundTargets(open, editing?.id);
   const [activeTab, setActiveTab] = useState<MainTab>("basics");
   const [tabDir, setTabDir] = useState(1);
   const [advancedSubTab, setAdvancedSubTab] = useState<AdvancedSubTab>("all");
@@ -427,6 +429,7 @@ export function InboundEditorModal({
 
   useEffect(() => {
     if (!open) return;
+    targets.reset();
     setActiveTab("basics");
     setAdvancedSubTab("all");
     setErrorMsg(null);
@@ -1172,16 +1175,14 @@ export function InboundEditorModal({
 
     setSaving(true);
     try {
-      if (editing) {
-        await proxyApi.updateInbound(editing.id, builtPayload);
-        toast.success(
-          t("Inbound '{name}' updated and synced", { name: builtPayload.remark ?? builtPayload.tag }),
-        );
-      } else {
-        await proxyApi.createInbound(builtPayload);
-        toast.success(
-          t("Inbound '{name}' created and synced", { name: builtPayload.remark ?? builtPayload.tag }),
-        );
+      let savedId = editing?.id;
+      if (savedId) await proxyApi.updateInbound(savedId, builtPayload);
+      else savedId = (await proxyApi.createInbound(builtPayload)).id;
+      try {
+        if (protocol === "vless") await targets.apply(savedId);
+        toast.success(targets.fa ? "اینباند ذخیره شد" : "Inbound saved");
+      } catch (failure) {
+        toast.error((targets.fa ? "اینباند ذخیره شد ولی تخصیص انجام نشد. در نودها دوباره تلاش کنید. " : "Inbound saved. Retry assignment in Nodes. ") + String(failure), {duration:10000});
       }
       onSaved();
       onClose();
@@ -1513,6 +1514,7 @@ export function InboundEditorModal({
                         >
                           <Switch checked={allowAllUsers} onCheckedChange={setAllowAllUsers} />
                         </FormRow>
+                        {protocol === "vless" && targets.field}
                       </>
                     )}
 

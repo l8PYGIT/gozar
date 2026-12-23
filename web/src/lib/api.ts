@@ -749,9 +749,14 @@ export interface ResellerQuotaView {
 export const opsApi = {
   listUsers: () => apiFetch<UserRecord[]>("/users"),
   createUser: (req: {
+    node_ids?: string[];
     username: string;
     email?: string | null;
-    traffic_limit_gb: number;
+    traffic_limit_gb?: number;
+    traffic_limit_bytes?: number;
+    operation_id?: string;
+    expire_at?: string | null;
+    lifetime_seconds?: number | null;
     expire_days?: number | null;
     on_hold_days?: number | null;
     ip_limit: number;
@@ -765,6 +770,9 @@ export const opsApi = {
       email?: string | null;
       status?: string | null;
       traffic_limit_gb?: number | null;
+      traffic_limit_bytes?: number;
+      expire_at?: string | null;
+      clear_expiry?: boolean;
       expire_days?: number | null;
       ip_limit?: number | null;
       reset_strategy?: string | null;

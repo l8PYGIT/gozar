@@ -120,9 +120,9 @@ pub fn spawn_telemetry_tasks(
             interval.tick().await;
             let status = zurvan.status().await;
             let health = status.health;
-            let stats = zurvan.api.query_stats(false).await.ok();
+            let traffic_snapshot = zurvan.api.query_stats(false).await.ok();
 
-            let (total_up, total_down) = stats.map_or((0, 0), |s| {
+            let (total_up, total_down) = traffic_snapshot.map_or((0, 0), |s| {
                 s.inbounds.iter().fold((0_u64, 0_u64), |(u, d), item| {
                     (
                         u.saturating_add(item.bytes_up),

@@ -74,6 +74,24 @@ impl Database {
         Ok(changed.rows_affected() == 1)
     }
 
+    pub async fn edit_edge_inbounds(&self, changes: &[(Uuid, Uuid, bool)]) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        for (node, inbound, enabled) in changes {
+            let query = if *enabled {
+                "INSERT INTO edge_inbounds(node_id,inbound_id) VALUES(?,?) ON CONFLICT DO NOTHING"
+            } else {
+                "DELETE FROM edge_inbounds WHERE node_id=? AND inbound_id=?"
+            };
+            sqlx::query(query)
+                .bind(node.to_string())
+                .bind(inbound.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn set_edge_inbounds(&self, node: Uuid, ids: &[Uuid]) -> Result<(), DbError> {
         let mut tx = self.pool().begin().await?;
         sqlx::query("DELETE FROM edge_inbounds WHERE node_id=?")
@@ -219,6 +237,50 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use didvan_shared::{CreateNodeRequest, UpsertInboundRequest};
+
+    #[tokio::test]
+    async fn edge_edits_are_atomic_and_preserve_unrelated_listeners() -> Result<(), DbError> {
+        let db = Database::connect("sqlite::memory:").await?;
+        let local = db.ensure_local_node().await?;
+        let edge = db
+            .create_node(&CreateNodeRequest {
+                name: "test-edge".into(),
+                address: "127.0.0.2".into(),
+                api_port: 9090,
+                tags: vec![],
+                country_code: None,
+                lat: None,
+                lon: None,
+            })
+            .await?
+            .id;
+        let listener = |tag: &str, port| UpsertInboundRequest {
+            tag: tag.to_string(),
+            port,
+            protocol: "vless".into(),
+            ..Default::default()
+        };
+        let a = db.create_inbound(local, &listener("a", 12345)).await?.id;
+        let b = db.create_inbound(local, &listener("b", 12346)).await?.id;
+        db.edit_edge_inbounds(&[(edge, a, true), (edge, b, true)])
+            .await?;
+        db.edit_edge_inbounds(&[(edge, b, true), (edge, a, false)])
+            .await?;
+        assert_eq!(db.edge_inbounds(edge).await?, vec![b]);
+        assert!(
+            db.edit_edge_inbounds(&[(edge, b, false), (Uuid::nil(), a, true)])
+                .await
+                .is_err()
+        );
+        assert_eq!(db.edge_inbounds(edge).await?, vec![b]);
         Ok(())
     }
 }

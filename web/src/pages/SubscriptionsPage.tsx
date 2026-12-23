@@ -1,7 +1,8 @@
+import { ConfirmAction } from "@/components/confirm-action";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, Link2, Plus, QrCode, Trash2 } from "lucide-react";
+import { ExternalLink, Link2, Plus, QrCode } from "lucide-react";
 import { motion } from "motion/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState, type FormEvent } from "react";
@@ -14,7 +15,7 @@ import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatBytes } from "@/lib/utils";
 
 export function SubscriptionsPage() {
-  const { t } = useI18n();
+  const { t,locale } = useI18n();
   const { data: subs, refetch } = useQuery({
     queryKey: ["subscriptions"],
     queryFn: proxyApi.listSubscriptions,
@@ -81,6 +82,7 @@ export function SubscriptionsPage() {
           <div className="flex items-center gap-2 text-sm font-medium">
             <Plus className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Create Subscription Profile")}</div>
           <form onSubmit={handleCreate} className="space-y-3">
+            <p className="text-xs">{locale==="fa"?"ساخت سریع روی هستهٔ محلی با ورودی‌های عمومی. برای انتخاب نود و ورودی اختصاصی، از کلاینت‌ها استفاده کنید.":"Quick creation uses public local inbounds. For specific nodes and listeners, use Clients."}</p>
             <div className="space-y-1.5">
               <label className="text-xs text-[#FDFDFD]/75">{t("Username")}</label>
               <Input required value={username} onChange={(e) => setUsername(e.target.value)} placeholder="client-01" />
@@ -138,17 +140,9 @@ export function SubscriptionsPage() {
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={async () => {
-                        await proxyApi.deleteSubscription(sub.id);
-                        toast.success(t("Subscription deleted"));
-                        void refetch();
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-[#F08700]" />
-                    </Button>
+                    <ConfirmAction label={locale==="fa"?"حذف اشتراک":"Delete subscription"}
+                      description={sub.username+" · "+(locale==="fa"?"حساب کاربر و دسترسی او حذف می‌شود.":"This deletes the client account and its access.")}
+                      run={async()=>{await proxyApi.deleteSubscription(sub.id);await refetch();}}/>
                   </div>
                 </div>
               ))

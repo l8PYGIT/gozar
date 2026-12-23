@@ -1,3 +1,4 @@
+import { ClientTargets, useFleet } from "@/components/fleet";
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { QRCodeSVG } from "qrcode.react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { CopyableField } from "@/components/ui/origin-inputs";
@@ -33,7 +34,13 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100, 0] as const;
 
 function defaultDateInDays(days: number): string {
   const dt = new Date(Date.now() + days * 86_400_000);
-  return dt.toISOString().slice(0, 10);
+  return new Date(dt.getTime()-dt.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+
+function quotaBytes(raw:string) {
+  const bytes = Math.round(Number(raw)*2**30);
+  if (!raw.trim() || !Number.isSafeInteger(bytes) || bytes<0 || (bytes===0 && Number(raw)!==0)) throw new Error("Invalid GiB limit");
+  return bytes;
 }
 
 export function UsersPage() {
@@ -109,6 +116,10 @@ export function UsersPage() {
   const [editEmail, setEditEmail] = useState("");
   const [editStatus, setEditStatus] = useState("active");
   const [editLimitGb, setEditLimitGb] = useState("0");
+  const [expiryMode,setExpiryMode] = useState("keep");
+  const [exactDate,setExactDate] = useState("");
+  const [bindingsReady,setBindingsReady] = useState(false);
+  const editSequence=useRef(0);
   const [editExpireDays, setEditExpireDays] = useState("");
   const [editIpLimit, setEditIpLimit] = useState("0");
   const [editResetStrategy, setEditResetStrategy] = useState("none");
@@ -119,12 +130,17 @@ export function UsersPage() {
   const [customDnsResolver, setCustomDnsResolver] = useState("");
 
   const openEditModal = async (u: UserRecord) => {
+    const sequence=++editSequence.current;
+    setBindingsReady(false);
+    setEditInboundIds([]);
+    setExpiryMode("keep");
+    setExactDate("");
     setEditUser(u);
     setEditEmail(u.email ?? "");
     setEditStatus(u.status);
     setEditLimitGb(
       u.traffic_limit_bytes > 0
-        ? String(Math.round(u.traffic_limit_bytes / (1024 * 1024 * 1024)))
+        ? String(u.traffic_limit_bytes / 2**30)
         : "0",
     );
     setEditExpireDays("");
@@ -134,22 +150,26 @@ export function UsersPage() {
     setEditRotateToken(false);
     try {
       const bound = await opsApi.userBindings(u.id);
+      if(sequence!==editSequence.current)return;
       setEditInboundIds(bound);
-    } catch {
-      setEditInboundIds([]);
+      setBindingsReady(true);
+    } catch (error) {
+      if(sequence===editSequence.current) toast.error(String(error));
     }
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editUser) return;
+    if (!editUser || !bindingsReady || editSaving) return;
     setEditSaving(true);
     try {
       await opsApi.updateUser(editUser.id, {
         email: editEmail.trim() || null,
         status: editStatus,
-        traffic_limit_gb: Math.max(0, Number(editLimitGb) || 0),
-        expire_days: editExpireDays.trim() ? Number(editExpireDays) : null,
+        traffic_limit_bytes: quotaBytes(editLimitGb),
+        expire_days: expiryMode==="days" ? Number(editExpireDays) : null,
+        expire_at: expiryMode==="exact" ? new Date(exactDate).toISOString() : null,
+        clear_expiry: expiryMode==="clear",
         ip_limit: Math.max(0, Number(editIpLimit) || 0),
         reset_strategy: editResetStrategy,
         inbound_ids: editInboundIds,
@@ -173,10 +193,15 @@ export function UsersPage() {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [limitGb, setLimitGb] = useState("100");
+  const [lifetime,setLifetime]=useState("");
+  const [creating,setCreating]=useState(false);
+  const operation=useRef({payload:"",id:""});
   const [expireDate, setExpireDate] = useState(() => defaultDateInDays(30));
   const [onHold, setOnHold] = useState(false);
   const [ipLimit, setIpLimit] = useState("2");
   const [resetStrategy, setResetStrategy] = useState("monthly");
+  const fleet = useFleet();
+  const [chosenNodes, setChosenNodes] = useState<string[]>([]);
   const [chosenInbounds, setChosenInbounds] = useState<Set<string>>(new Set());
   const [chosenGroupIds, setChosenGroupIds] = useState<Set<string>>(new Set());
   const [groupFilter, setGroupFilter] = useState<string>("all");
@@ -252,8 +277,11 @@ export function UsersPage() {
   };
 
   const openCreateModal = () => {
+    operation.current={payload:"",id:""};
+    setChosenNodes([]);
+    setChosenGroupIds(new Set());
     setErrorMsg(null);
-    setChosenInbounds(new Set((inbounds ?? []).filter((i) => i.is_enabled).map((i) => i.id)));
+    setChosenInbounds(new Set((inbounds ?? []).filter((i) => i.is_enabled && i.allow_all_users).map((i) => i.id)));
     setCreateOpen(true);
   };
 
@@ -285,6 +313,8 @@ export function UsersPage() {
     e.preventDefault();
     setErrorMsg(null);
 
+    if(creating)return;
+    setCreating(true);
     let expireDays: number | null = null;
     if (expireDate) {
       const diffMs = new Date(`${expireDate}T23:59:59Z`).getTime() - Date.now();
@@ -292,17 +322,28 @@ export function UsersPage() {
     }
 
     try {
-      const created = await opsApi.createUser({
+      for (const id of chosenNodes) {
+        const ids = fleet.row(id)?.inbound_ids;
+        if (fleet.error || !ids || !inbounds?.some(i => i.is_enabled && ids.includes(i.id) && (chosenInbounds.has(i.id) || i.allow_all_users))) {
+          throw new Error(fleet.fa ? "برای هر نود یک اینباند فعال و مجاز انتخاب کنید." : "Choose an enabled allowed inbound for each node.");
+        }
+      }
+      const payload = {
+        node_ids: chosenNodes,
         username,
         email: email.trim() || null,
-        traffic_limit_gb: Number(limitGb) || 0,
-        expire_days: onHold ? null : expireDays,
+        traffic_limit_bytes: quotaBytes(limitGb),
+        expire_at: !onHold && !lifetime && expireDate ? new Date(expireDate+"T23:59:59").toISOString() : null,
+        lifetime_seconds: !onHold && lifetime ? Number(lifetime)*3600 : null,
         on_hold_days: onHold ? expireDays ?? 30 : null,
         ip_limit: Number(ipLimit) || 0,
         reset_strategy: resetStrategy,
         inbound_ids: Array.from(chosenInbounds),
         group_ids: Array.from(chosenGroupIds),
-      });
+      };
+      const serialized=JSON.stringify(payload);
+      if(operation.current.payload!==serialized) operation.current={payload:serialized,id:crypto.randomUUID?.()??""};
+      const created=await opsApi.createUser({...payload,operation_id:operation.current.id||undefined});
       setUsername("");
       setEmail("");
       setChosenInbounds(new Set());
@@ -310,12 +351,13 @@ export function UsersPage() {
       setCreateOpen(false);
       toast.success(t("Client '{name}' created", { name: created.username }));
       void refetch();
+      void fleet.refresh();
       void openInfoModal(created);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to create client";
       setErrorMsg(msg);
       toast.error(msg);
-    }
+    } finally {setCreating(false);}
   };
 
   const baseOrigin = window.location.origin;
@@ -834,7 +876,8 @@ export function UsersPage() {
               >
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <h2 className="text-base font-semibold">Edit Client: {editUser.username}</h2>
+                    <div><h2 className="text-base font-semibold">{fleet.fa?"ویرایش کاربر":"Edit client"} · {editUser.username}</h2>
+                    {fleet.admin && <p className="text-xs">{fleet.fa?"نودها":"Nodes"} · {fleet.items.filter(n=>fleet.row(n.id)?.user_ids.includes(editUser.id)).map(n=>n.name).join(" · ") || "—"}</p>}</div>
                     <p className="font-mono text-xs text-[#6E6E6E]">{editUser.id}</p>
                   </div>
                   <button
@@ -873,23 +916,24 @@ export function UsersPage() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-[#6E6E6E]">Traffic Limit (GB)</label>
+                      <label className="text-xs font-medium text-[#6E6E6E]">Traffic Limit (GiB)</label>
                       <Input
                         type="number"
-                        value={editLimitGb}
+                        min={0} step="any" required value={editLimitGb}
                         onChange={(e) => setEditLimitGb(e.target.value)}
                         className="font-mono"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-[#6E6E6E]">{t("Extend Expiry (Days)")}</label>
-                      <Input
-                        type="number"
-                        value={editExpireDays}
-                        onChange={(e) => setEditExpireDays(e.target.value)}
-                        placeholder={t("Keep current")}
-                        className="font-mono"
-                      />
+                      <label className="text-xs">{fleet.fa?"زمان پایان اشتراک":"Expiry"}</label>
+                      <AppSelect value={expiryMode} onValueChange={setExpiryMode} options={[
+                        {value:"keep",label:fleet.fa?"بدون تغییر":"Keep current"},
+                        {value:"days",label:fleet.fa?"تعداد روز از امروز":"Days from now"},
+                        {value:"exact",label:fleet.fa?"تاریخ و ساعت محلی":"Local date and time"},
+                        {value:"clear",label:fleet.fa?"حذف انقضا · نامحدود":"Clear expiry · unlimited"},
+                      ]}/>
+                      {expiryMode==="days" && <Input required type="number" min={1} value={editExpireDays} onChange={e=>setEditExpireDays(e.target.value)}/>}
+                      {expiryMode==="exact" && <Input required type="datetime-local" value={exactDate} onChange={e=>setExactDate(e.target.value)}/>}
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -981,7 +1025,7 @@ export function UsersPage() {
                   </div>
                   <div className="mt-auto flex items-center justify-end gap-2 border-t border-[#6E6E6E]/25 pt-4">
                     <Button type="button" variant="secondary" onClick={() => setEditUser(null)}>{t("Cancel")}</Button>
-                    <Button type="submit" disabled={editSaving}>
+                    <Button type="submit" disabled={editSaving || !bindingsReady}>
                       {editSaving ? t("users.saving") : t("users.saveSync")}
                     </Button>
                   </div>
@@ -1034,7 +1078,8 @@ export function UsersPage() {
                         variant="secondary"
                         onClick={() => {
                           setLimitGb(String(p.traffic_limit_gb));
-                          setExpireDate(defaultDateInDays(p.expire_days));
+                          setLifetime("");
+                          setExpireDate(p.expire_days ? defaultDateInDays(p.expire_days) : "");
                           setIpLimit(String(p.ip_limit));
                           setResetStrategy(p.reset_strategy);
                           toast.info(t("Applied preset '{name}'", { name: p.name }));
@@ -1071,11 +1116,11 @@ export function UsersPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[#FDFDFD]/80">{t("GB Limit (0 = ∞)")}</label>
+                    <label className="text-xs font-medium text-[#FDFDFD]/80">{fleet.fa?"حجم به GiB (صفر نامحدود)":"GiB limit (0 = ∞)"}</label>
                     <Input
                       type="number"
                       min={0}
-                      value={limitGb}
+                      step="any" required value={limitGb}
                       onChange={(e) => setLimitGb(e.target.value)}
                       className="font-mono"
                     />
@@ -1083,7 +1128,7 @@ export function UsersPage() {
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-[#FDFDFD]/80">{t("Expiry Date")}</label>
                     <Input
-                      type="date"
+                      type="date" disabled={!onHold && !!lifetime}
                       value={expireDate}
                       onChange={(e) => setExpireDate(e.target.value)}
                       className="font-mono text-xs"
@@ -1207,9 +1252,13 @@ export function UsersPage() {
                   )}
                 </div>
 
+                {!onHold && <label className="block text-xs">{fleet.fa?"مدت به ساعت (اختیاری، جایگزین تاریخ پایان)":"Lifetime hours (optional, overrides date)"}
+                  <Input type="number" min={1} value={lifetime} onChange={e=>setLifetime(e.target.value)}/></label>}
+                <ClientTargets fleet={fleet} selected={chosenNodes} onChange={setChosenNodes}/>
+                <InlineAlert message={errorMsg}/>
                 <div className="flex justify-end gap-2 pt-2">
                   <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>{t("Cancel")}</Button>
-                  <Button type="submit">{t("Create Client")}</Button>
+                  <Button type="submit" disabled={creating}>{t("Create Client")}</Button>
                 </div>
               </form>
             </motion.div>

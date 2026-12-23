@@ -5,7 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Card, Input } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
-import { getCsrfToken } from "@/lib/api";
+import { getCsrfToken, getBasePath } from "@/lib/api";
 import { EASE_OUT, SPRING_RAIL, SPRING_TACTILE } from "@/lib/motion";
 import { copyToClipboard } from "@/lib/utils";
 
@@ -681,7 +681,7 @@ export function ApiDocsPage() {
             {t("API Reference")}
           </div>
           <a
-            href="/api/v1/openapi.json"
+            href={getBasePath()+"/api/v1/openapi.json"}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-xs font-mono text-[#007BB5] hover:underline"

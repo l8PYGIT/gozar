@@ -1,3 +1,4 @@
+import { ConfirmAction } from "@/components/confirm-action";
 import { useI18n } from "@/lib/i18n";
 import { useQuery } from "@tanstack/react-query";
 import { Bell, Flame, Layers, Send, ShieldBan, Trash2, Users, Waypoints } from "lucide-react";
@@ -13,7 +14,7 @@ import { formatLabel } from "@/lib/utils";
 type OpsTab = "presets" | "resellers" | "notifications" | "firewall";
 
 export function OperationsPage() {
-  const { t } = useI18n();
+  const { t,locale } = useI18n();
   const [tab, setTab] = useState<OpsTab>("presets");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -522,6 +523,15 @@ export function OperationsPage() {
                 <pre className="rounded-lg border border-[#6E6E6E]/30 bg-[#161616] p-3 text-xs font-mono text-[#FDFDFD]/90 overflow-x-auto max-h-52">
                   {nftPreview?.script ?? "Loading nftables preview..."}
                 </pre>
+                <ConfirmAction label={locale==="fa"?"اعمال قوانین روی میزبان":"Apply host firewall"} disabled={!nftPreview?.script}
+                  description={locale==="fa"?"این قوانین روی میزبان پنل اعمال می‌شوند و ممکن است دسترسی مدیریت را قطع کنند. پیش‌نمایش را بررسی کنید.":"This changes the panel host firewall and may interrupt administrative access. Review the preview first."}
+                  run={async()=>{
+                    const next=await refetchNft({throwOnError:true});
+                    if(next.data?.script!==nftPreview?.script) throw new Error(locale==="fa"?"قوانین تغییر کردند. دوباره بررسی کنید.":"Rules changed. Review again.");
+                    const result=await opsApi.applyFirewall();
+                    if(!result.applied) throw new Error(result.message);
+                    toast.success(result.message);
+                  }}/>
               </Card>
             </div>
           </motion.div>

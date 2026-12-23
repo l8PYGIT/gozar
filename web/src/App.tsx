@@ -82,6 +82,7 @@ const UsersPage = lazyWithReload(() =>
 const NodesPage = lazyWithReload(() =>
   import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })),
 );
+const SubscriptionsPage = lazyWithReload(() => import("@/pages/SubscriptionsPage").then(m=>({default:m.SubscriptionsPage})));
 const OperationsPage = lazyWithReload(() =>
   import("@/pages/OperationsPage").then((m) => ({ default: m.OperationsPage })),
 );
@@ -216,7 +217,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     if (pathname === "/outbounds") return <OutboundsPage />;
     if (pathname === "/routing") return <RoutingPage />;
     if (pathname === "/config") return <ConfigIdePage />;
-    if (pathname === "/subscriptions" || pathname === "/users") return <UsersPage />;
+    if (pathname === "/subscriptions") return <SubscriptionsPage />;
     if (pathname === "/users") return <UsersPage />;
     if (pathname === "/nodes") return <NodesPage />;
     if (pathname === "/operations") return <OperationsPage />;

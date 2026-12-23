@@ -146,6 +146,10 @@ pub fn api_router() -> Router<AppState> {
             post(ops::test_notification_channel),
         )
         .route("/nodes", get(ops::list_nodes).post(ops::create_node))
+        .route(
+            "/nodes/assignments",
+            get(ops::node_assignments).patch(ops::edit_assignments),
+        )
         .route("/nodes/{id}", delete(ops::delete_node))
         .route("/nodes/{id}/inbounds", put(ops::set_edge_inbounds))
         .route("/agent/heartbeat", post(ops::agent_heartbeat))

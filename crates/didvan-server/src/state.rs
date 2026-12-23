@@ -66,6 +66,11 @@ impl Lease {
         Instant::now() < self.deadline && chrono::Utc::now().timestamp() < self.until
     }
 
+    pub fn matches_inbounds(&self, expected: &[&didvan_shared::InboundRecord]) -> bool {
+        self.active() && self.profiles.len() == expected.len()
+            && expected.iter().all(|ib| self.profiles.get(&ib.id) == Some(&Self::profile(ib)))
+    }
+
     pub fn permits(&self, user: Uuid, ib: &didvan_shared::InboundRecord) -> bool {
         self.active()
             && ib.is_enabled

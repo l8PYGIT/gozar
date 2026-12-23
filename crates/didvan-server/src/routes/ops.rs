@@ -686,6 +686,89 @@ async fn agent_node(state: &AppState, auth: &AuthContext) -> Result<NodeRecord, 
         .ok_or_else(|| ApiError::Forbidden("unknown node".into()))
 }
 
+pub async fn node_assignments(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
+    let _lock = state.config_lock.lock().await;
+    let inbounds = state.db.list_inbounds().await?;
+    let mut rows = Vec::new();
+    for node in state.db.list_nodes().await? {
+        let ids = if node.is_local {
+            inbounds.iter().map(|ib| ib.id).collect()
+        } else {
+            state.db.edge_inbounds(node.id).await?
+        };
+        let enabled: Vec<_> = inbounds
+            .iter()
+            .filter(|ib| {
+                ib.is_enabled && ids.contains(&ib.id) && (node.is_local || ib.protocol == "vless")
+            })
+            .collect();
+        let lease = state.applied.get(&node.id);
+        let status = match lease.as_deref() {
+            Some(l) if l.matches_inbounds(&enabled) => "applied",
+            Some(l) if l.active() => "pending",
+            _ => "unconfirmed",
+        };
+        drop(lease);
+        if auth.scope.as_deref() == Some("provisioning") {
+            rows.push(serde_json::json!({
+                "node_id": node.id, "name": node.name, "is_local": node.is_local,
+                "inbound_ids": ids, "status": status
+            }));
+            continue;
+        }
+        let users: Vec<_> = state.db.allocations(node.id).await?.into_keys().collect();
+        rows.push(serde_json::json!({
+            "node_id": node.id, "name": node.name, "is_local": node.is_local,
+            "inbound_ids": ids, "user_ids": users, "status": status
+        }));
+    }
+    Ok(Json(serde_json::json!({
+        "managed": crate::sync::managed(), "nodes": rows
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignmentChange {
+    node_id: Uuid,
+    inbound_id: Uuid,
+    enabled: bool,
+}
+
+pub async fn edit_assignments(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(changes): Json<Vec<AssignmentChange>>,
+) -> Result<StatusCode, ApiError> {
+    auth.require_role(AdminRole::SuperAdmin)?;
+    if !crate::sync::managed() {
+        return Err(ApiError::Conflict("Managed mode required".into()));
+    }
+    let _lock = state.config_lock.lock().await;
+    let nodes = state.db.list_nodes().await?;
+    let inbounds = state.db.list_inbounds().await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut edits = Vec::new();
+    for change in changes {
+        if !seen.insert((change.node_id, change.inbound_id))
+            || !nodes.iter().any(|n| !n.is_local && n.id == change.node_id)
+            || !inbounds
+                .iter()
+                .any(|ib| ib.id == change.inbound_id && (!change.enabled || ib.protocol == "vless"))
+        {
+            return Err(ApiError::BadRequest(
+                "Expected unique remote node and VLESS inbound pairs".into(),
+            ));
+        }
+        edits.push((change.node_id, change.inbound_id, change.enabled));
+    }
+    state.db.edit_edge_inbounds(&edits).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn set_edge_inbounds(
     State(state): State<AppState>,
     auth: AuthContext,

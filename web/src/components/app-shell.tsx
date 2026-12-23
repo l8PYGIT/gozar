@@ -72,6 +72,7 @@ const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.users",
     icon: Users,
   },
+  {id:"subscriptions",path:"/subscriptions",labelKey:"nav.subscriptions",icon:Layers},
   {
     id: "zurvan",
     path: "/zurvan",

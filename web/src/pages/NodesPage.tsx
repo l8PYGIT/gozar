@@ -1,13 +1,14 @@
+import { ConfirmAction } from "@/components/confirm-action";
+import { NodeAssignments, useFleet } from "@/components/fleet";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
 import createGlobe from "cobe";
-import { Globe2, MapPin, Plus, Server, Trash2 } from "lucide-react";
+import { Globe2, MapPin, Plus, Server } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { CountryFlag, getCountryName } from "@/components/ui/country-flag";
-import { CopyableField } from "@/components/ui/origin-inputs";
 import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
 import { opsApi } from "@/lib/api";
@@ -35,12 +36,14 @@ const CITY_PRESETS: Array<{
 
 export function NodesPage() {
   const { t } = useI18n();
+  const fleet = useFleet();
   const { data: nodes, refetch } = useQuery({
     queryKey: ["nodes"],
     queryFn: opsApi.listNodes,
     refetchInterval: 10_000,
   });
 
+  const [showMap, setShowMap] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [listRef] = useAutoAnimate();
   const [name, setName] = useState("eu-fra-01");
@@ -52,27 +55,23 @@ export function NodesPage() {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !showMap) return;
     const markers = (nodes ?? [])
       .filter((n) => typeof n.lat === "number" && typeof n.lon === "number")
       .map((n) => ({
         location: [n.lat as number, n.lon as number] as [number, number],
         size: n.is_local ? 0.09 : 0.06,
       }));
-    if (markers.length === 0) {
-      markers.push({ location: [50.11, 8.68], size: 0.06 });
-    }
-
     let phi = 0.6;
     const globe = createGlobe(canvas, {
-      devicePixelRatio: 2,
-      width: 560,
-      height: 560,
+      devicePixelRatio: 1,
+      width: 280,
+      height: 280,
       phi,
       theta: 0.25,
       dark: 1,
       diffuse: 1.2,
-      mapSamples: 14_000,
+      mapSamples: 4_000,
       mapBrightness: 5.5,
       baseColor: [0.14, 0.14, 0.14],
       markerColor: [0, 0.48, 0.71],
@@ -81,9 +80,13 @@ export function NodesPage() {
     });
 
     let rafId = 0;
-    const tick = () => {
-      phi += 0.003;
-      globe.update({ phi });
+    let last = 0;
+    const tick = (now: number) => {
+      if (now - last >= 65) {
+        last = now;
+        phi += 0.012;
+        globe.update({ phi });
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -92,7 +95,7 @@ export function NodesPage() {
       cancelAnimationFrame(rafId);
       globe.destroy();
     };
-  }, [nodes]);
+  }, [nodes, showMap]);
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
@@ -113,6 +116,7 @@ export function NodesPage() {
       });
       toast.success(t("Edge node '{name}' registered", { name }));
       setName("");
+      void fleet.refresh();
       void refetch();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Node registration failed";
@@ -134,65 +138,17 @@ export function NodesPage() {
 
       <InlineAlert message={errorMsg} onDismiss={() => setErrorMsg(null)} />
 
-      <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <Card className="lg:col-span-5 p-5 flex flex-col items-center justify-center gap-3">
-          <div className="flex items-center gap-2 text-xs font-mono text-[#6E6E6E] self-start">
-            <Globe2 className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
-            Live Fleet Globe ({(nodes ?? []).length} nodes)
-          </div>
-          <canvas ref={canvasRef} className="w-[280px] h-[280px] max-w-full" />
-        </Card>
-
-        <Card className="lg:col-span-7 p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <Plus className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Register Remote Edge Node")}</div>
-          <form onSubmit={handleRegister} className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="eu-fra-01" />
-              <Input
-                required
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder={t("IP or Hostname")}
-                className="font-mono"
-              />
-              <Input value={apiPort} onChange={(e) => setApiPort(e.target.value)} className="font-mono" />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <AppSelect
-                value={String(cityIdx)}
-                onValueChange={(v) => setCityIdx(Number(v))}
-                options={CITY_PRESETS.map((c, idx) => ({ value: String(idx), label: c.label }))}
-              />
-              <Input
-                value={tags}
-                onChange={(e) => setTags(e.target.value)}
-                placeholder="EU-Edge, Relay-Entry"
-              />
-            </div>
-            <Button type="submit" size="sm">{t("Register Node")}</Button>
-          </form>
-
-          <div className="pt-2 border-t border-[#6E6E6E]/25">
-            <CopyableField
-              label="Remote Agent Launch Command"
-              value={`didvan-agent --controller-url ${window.location.origin} --node-name ${name || "eu-fra-01"}`}
-            />
-          </div>
-        </Card>
-      </motion.div>
-
       <motion.div variants={STAGGER_ITEM}>
         <Card className="p-5 space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium">
             <Server className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Registered Nodes")}</div>
-          <div ref={listRef} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div ref={listRef} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
             {(nodes ?? []).map((n) => {
               const regionName = getCountryName(n.country_code);
               return (
                 <div
                   key={n.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-[#6E6E6E]/25 bg-[#161616] px-4 py-3.5 hover-lift"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#6E6E6E]/25 bg-[#161616] px-4 py-3.5 hover-lift"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <CountryFlag code={n.country_code} size="lg" />
@@ -248,22 +204,60 @@ export function NodesPage() {
                     </div>
                   </div>
                   {!n.is_local && (
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={async () => {
-                        await opsApi.deleteNode(n.id);
-                        toast.success(t("Removed node '{name}'", { name: n.name }));
-                        void refetch();
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-[#F08700]" />
-                    </Button>
+                    <ConfirmAction label={fleet.fa?"حذف نود":"Remove node"} description={n.name+" · "+n.address}
+                      run={async()=>{await opsApi.deleteNode(n.id);await Promise.all([refetch(),fleet.refresh()]);}}/>
                   )}
+                  <NodeAssignments node={n} fleet={fleet}/>
                 </div>
               );
             })}
           </div>
+        </Card>
+      </motion.div>
+
+      <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <Card className="lg:col-span-5 p-5 flex flex-col items-center justify-center gap-3">
+          <div className="flex items-center gap-2 text-xs font-mono text-[#6E6E6E] self-start">
+            <Globe2 className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
+            {fleet.fa ? "نقشهٔ نودها" : "Fleet map"} ({(nodes ?? []).length})
+          </div>
+          <Button size="sm" variant="secondary" aria-expanded={showMap} onClick={() => setShowMap(!showMap)}>
+            {showMap ? (fleet.fa ? "بستن نقشه" : "Hide map") : (fleet.fa ? "نمایش نقشه" : "Show map")}
+          </Button>
+          {showMap && <canvas ref={canvasRef} className="w-[280px] h-[280px] max-w-full" />}
+        </Card>
+
+        <Card className="lg:col-span-7 p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Plus className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Register Remote Edge Node")}</div>
+          <form onSubmit={handleRegister} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="eu-fra-01" />
+              <Input
+                required
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder={t("IP or Hostname")}
+                className="font-mono"
+              />
+              <Input value={apiPort} onChange={(e) => setApiPort(e.target.value)} className="font-mono" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <AppSelect
+                value={String(cityIdx)}
+                onValueChange={(v) => setCityIdx(Number(v))}
+                options={CITY_PRESETS.map((c, idx) => ({ value: String(idx), label: c.label }))}
+              />
+              <Input
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                placeholder="EU-Edge, Relay-Entry"
+              />
+            </div>
+            <Button type="submit" size="sm">{t("Register Node")}</Button>
+          </form>
+
+          <p className="text-xs leading-6">{fleet.fa?"پس از ثبت، از بخش کلیدهای API برای همین نود کلید Agent بسازید. سپس اینباندهای مجاز را از فهرست نودها انتخاب کنید.":"Register the node, create its agent key in API Keys, then assign inbounds in the node list."}</p>
         </Card>
       </motion.div>
     </motion.div>

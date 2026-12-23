@@ -168,7 +168,7 @@ impl FromRequestParts<AppState> for AuthContext {
         if ctx.scope.as_deref() == Some("provisioning")
             && !(route == "users"
                 || route.starts_with("users/")
-                || (parts.method == Method::GET && matches!(route, "inbounds" | "zurvan/status")))
+                || (parts.method == Method::GET && matches!(route, "inbounds" | "zurvan/status" | "nodes/assignments")))
         {
             return Err(ApiError::Forbidden(
                 "provisioning scope required route".into(),
