@@ -2,38 +2,33 @@ import NumberFlow from "@number-flow/react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, ArrowDownUp, Cpu, HardDrive, Network, Play, RefreshCw, Square } from "lucide-react";
 import { motion } from "motion/react";
-import { useState } from "react";
-import { toast } from "sonner";
+import type { useCoreActions } from "@/components/core-actions";
 import { Sparkline } from "@/components/sparkline";
 import { TrafficRollupChart } from "@/components/traffic-rollup-chart";
 import { Badge, Button, Card, InlineAlert } from "@/components/ui/primitives";
-import { api, opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
+import { opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatRate, formatUptime } from "@/lib/utils";
 
 export function OverviewPage({
+  core,
   latestHost,
   hostHistory,
   zurvanMetrics,
 }: {
+  core: ReturnType<typeof useCoreActions>;
   latestHost: HostMetricsSnapshot | null;
   hostHistory: HostMetricsSnapshot[];
   zurvanMetrics: ZurvanMetricsSnapshot | null;
 }) {
   const { t } = useI18n();
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { status } = core;
   const { data: trafficSummary } = useQuery({
     queryKey: ["traffic-summary"],
     queryFn: opsApi.trafficSummary,
     refetchInterval: 10_000,
   });
-  const { data: status, refetch } = useQuery({
-    queryKey: ["zurvan-status"],
-    queryFn: api.zurvanStatus,
-    refetchInterval: 5000,
-  });
-
   const { data: rollups } = useQuery({
     queryKey: ["traffic-rollups-hourly"],
     queryFn: () => opsApi.trafficRollups("user", "hourly", 24),
@@ -55,19 +50,6 @@ export function OverviewPage({
 
   const cpuSeries = hostHistory.map((h) => h.cpu_usage_percent);
   const netSeries = hostHistory.map((h) => h.net_rx_bytes_per_sec + h.net_tx_bytes_per_sec);
-
-  const runAction = async (label: string, fn: () => Promise<unknown>) => {
-    setActionError(null);
-    try {
-      await fn();
-      toast.success(label);
-      void refetch();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("Action failed");
-      setActionError(msg);
-      toast.error(msg);
-    }
-  };
 
   const stateTone =
     status?.supervisor_state === "running"
@@ -94,28 +76,31 @@ export function OverviewPage({
           <Button
             size="sm"
             variant="primary"
-            onClick={() => runAction("thehole started", api.zurvanStart)}
+            disabled={!core.canStart}
+            onClick={() => core.request("start")}
           >
             <Play className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.startCore")}
           </Button>
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => runAction("thehole restarted", api.zurvanRestart)}
+            disabled={!core.canInterrupt}
+            onClick={() => core.request("restart")}
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.restart")}
           </Button>
           <Button
             size="sm"
             variant="danger"
-            onClick={() => runAction("thehole stopped", api.zurvanStop)}
+            disabled={!core.canInterrupt}
+            onClick={() => core.request("stop")}
           >
             <Square className="h-3.5 w-3.5" strokeWidth={1.75} /> {t("overview.stop")}
           </Button>
         </div>
       </motion.div>
 
-      <InlineAlert message={actionError ?? status?.last_error ?? null} onDismiss={() => setActionError(null)} />
+      <InlineAlert message={status?.last_error ?? null} />
 
       <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Card className="lg:col-span-5 p-5 flex flex-col justify-between gap-4 hover-lift">

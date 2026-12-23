@@ -1,3 +1,4 @@
+import { useCoreActions } from "@/components/core-actions";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   createRootRoute,
@@ -169,6 +170,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
 
   const authenticated = Boolean(authStatus?.authenticated && authStatus.admin);
   const telemetry = useTelemetry(authenticated);
+  const core = useCoreActions(authenticated, pathname === "/");
 
   if (isLoading || !authStatus) {
     return (
@@ -235,6 +237,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     }
     return (
       <OverviewPage
+        core={core}
         latestHost={telemetry.latestHost}
         hostHistory={telemetry.hostHistory}
         zurvanMetrics={telemetry.zurvanMetrics}
@@ -274,13 +277,9 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
           navigateTo("/zurvan");
           toast.info(t("Opened Zurvan Credential Workshop"));
         }}
-        onRestartCore={() => {
-          void api
-            .zurvanRestart()
-            .then(() => toast.success(t("thehole restarted")))
-            .catch((e: unknown) => toast.error(e instanceof Error ? e.message : t("Restart failed")));
-        }}
+        onRestartCore={() => core.request("restart")}
       />
+      {core.dialog}
     </>
   );
 }
