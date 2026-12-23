@@ -109,7 +109,7 @@ def closed(c):
     c.close()
 
 
-def soak(user, url, token, connect=connect):
+def soak(user, url, token, connect=connect, *, prior_bytes=0):
     uid = user["id"]
     sub = base + "/sub/" + user["sub_token"] + "?format=raw"
     headers = {"Authorization": "Bearer " + token}
@@ -128,9 +128,13 @@ def soak(user, url, token, connect=connect):
         with connect(uid, size=65536):
             return round((time.monotonic() - start) * 1000, 2)
 
-    ledger = snapshot()["runtime_id"]
+    initial = snapshot()
+    ledger = initial["runtime_id"]
+    before = sum(row["bytes_up"] + row["bytes_down"] for row in initial["users"]
+                 if row["name"].startswith(uid + "/"))
+    assert before == prior_bytes, (before, prior_bytes)
     start_time = time.monotonic()
-    expected = 64
+    expected = prior_bytes + 64
     cycle = 0
     with connect(uid) as persistent, ThreadPoolExecutor(max_workers=8) as pool:
         while True:
@@ -973,7 +977,7 @@ def remote(req, local_only):
     print("PASS retries counted once")
     time.sleep(0.5)
     if duration and remote_soak:
-        return soak(survivor, edge, edge_token)
+        return soak(survivor, edge, edge_token, prior_bytes=64)
     watcher = connect(survivor["id"])
     held = connect(peer["id"])
     call("/users/bulk", {"ids": [peer["id"]], "action": "disable"}, 502)
