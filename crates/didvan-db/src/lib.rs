@@ -78,11 +78,29 @@ pub struct Database {
 }
 
 impl Database {
+    pub fn writer_lock(url: &str, wait: bool) -> Result<Option<std::fs::File>, DbError> {
+        let options = SqliteConnectOptions::from_str(url)?;
+        if options.get_filename() == std::path::Path::new(":memory:") {
+            return Ok(None);
+        }
+        let lock = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(options.get_filename())
+            .map_err(sqlx::Error::Io)?;
+        if wait {
+            lock.lock().map_err(sqlx::Error::Io)?;
+        } else {
+            lock.try_lock().map_err(|e| DbError::InvalidData(format!("controller writer unavailable: {e}")))?;
+        }
+        Ok(Some(lock))
+    }
+
     pub async fn connect(database_url: &str) -> Result<Self, DbError> {
         let options = SqliteConnectOptions::from_str(database_url)?
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(SqliteSynchronous::Full)
             .foreign_keys(true)
             .busy_timeout(std::time::Duration::from_secs(5));
 

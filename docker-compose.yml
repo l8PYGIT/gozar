@@ -15,6 +15,9 @@ services:
       DIDVAN_INIT_PASSWORD: "${DIDVAN_INIT_PASSWORD:?required}"
       DIDVAN_ZURVAN_CONFIG: /data/zurvan.toml
       DIDVAN_SECURE_COOKIES: "true"
+      GOZAR_HA_STANDBY: "${GOZAR_HA_STANDBY:-1}"
+      GOZAR_EDGE_LEASE_SECONDS: "${GOZAR_EDGE_LEASE_SECONDS:-60}"
+      GOZAR_FAILOVER_PROBE_URL: "${GOZAR_FAILOVER_PROBE_URL:-https://www.gstatic.com/generate_204}"
       GOZAR_EXTERNAL_CORE: "1"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/health"]

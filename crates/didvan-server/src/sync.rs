@@ -172,13 +172,22 @@ pub async fn policy(
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(60)
         .clamp(15, 120);
+    let authorization = if node == local {
+        ttl
+    } else {
+        std::env::var("GOZAR_EDGE_LEASE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| (ttl..=3600).contains(v))
+            .unwrap_or(ttl)
+    };
     let doc = didvan_shared::AgentSyncResponse {
         previous_lease: Uuid::nil(),
         lease_id: Uuid::new_v4(),
         config_toml,
         ledger,
         grants,
-        until: chrono::Utc::now().timestamp() + ttl,
+        until: chrono::Utc::now().timestamp() + authorization,
     };
     let lease = crate::state::Lease::new(
         &doc,

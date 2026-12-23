@@ -1,4 +1,4 @@
-FROM ghcr.io/l8pygit/thehole:rustops AS core
+FROM ghcr.io/l8pygit/thehole:40a5332181a5981388aa55341859000b1538247c AS core
 FROM node:24-bookworm-slim AS frontend
 WORKDIR /app/web
 RUN npm install -g pnpm@10.34.10
@@ -20,7 +20,10 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 -m 700 /data
 COPY --from=backend /didvan-server /didvan-agent /usr/local/bin/
 COPY --from=core /usr/local/bin/zurvan /usr/local/bin/zurvan
+COPY --from=core /usr/local/bin/thehole-reality /usr/local/bin/thehole-reality
+COPY --from=core /usr/share/doc/thehole/ /usr/share/doc/thehole/
+COPY --chmod=755 deploy/controller.sh deploy/edge/edge.sh /usr/local/bin/
 WORKDIR /data
 USER 10001:10001
 EXPOSE 8443
-ENTRYPOINT ["/usr/local/bin/didvan-server"]
+ENTRYPOINT ["/usr/local/bin/controller.sh"]

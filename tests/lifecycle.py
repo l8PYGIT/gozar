@@ -28,7 +28,7 @@ s.trust_env = False
 children = []
 duration = int(os.getenv("GOZAR_SOAK_SECONDS", "0"))
 remote_soak = os.getenv("GOZAR_SOAK_EDGE") == "1"
-edge_token = uuid.uuid4().hex
+edge_token = uuid.uuid4().hex + uuid.uuid4().hex
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -276,6 +276,7 @@ def run():
         DIDVAN_ZURVAN_TOKEN=core_token,
         THEHOLE_LEDGER="local.ledger",
         GOZAR_LEASE_SECONDS="60" if duration else "18",
+        GOZAR_EDGE_LEASE_SECONDS=os.getenv("GOZAR_EDGE_LEASE_SECONDS", "18"),
     )
     wait_for(lambda: s.get("http://127.0.0.1:9090/health", timeout=1).ok)
     wait_for(lambda: s.get(base + "/", timeout=2).status_code < 500)
@@ -316,6 +317,21 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if os.getenv("GOZAR_FAILOVER") == "1":
+        other = call("/inbounds", dict(ib, tag="backup", port=12346), 201)
+        peer = call("/users", dict(req, inbound_ids=[ib["id"], other["id"]]), 201)
+        url = base + "/sub/" + peer["sub_token"] + "?format="
+        profile = s.get(url + "singbox", timeout=5).json()
+        group = next(o for o in profile["outbounds"] if o["type"] == "urltest")
+        assert set(group["outbounds"]) == {"test", "backup"}
+        clash = s.get(url + "clash", timeout=5).text
+        assert "type: fallback" in clash and "DIRECT" not in clash
+        native = s.get(url + "zurvan", timeout=5).text
+        assert "url-test" in native
+        Path("client.toml").write_text(native)
+        subprocess.run([core, "check", "-c", "client.toml"], check=True)
+        print("PASS multi-route profiles and TheHole client parser")
+        return
     if os.getenv("GOZAR_WEIGHTED") == "1":
         return weighted(req, ib)
     if os.getenv("GOZAR_ISOLATION") == "1":
@@ -817,7 +833,7 @@ def remote(req, local_only):
     edge = "http://127.0.0.1:19090"
 
     def edge_start():
-        proc = start([core, "run", "-c", "edge.toml"], THEHOLE_LEDGER="edge.ledger")
+        proc = start([core, "run", "-c", "edge.toml"], THEHOLE_LEDGER="edge.ledger", THEHOLE_OFFLINE_MAX_SECS="900")
         wait_for(lambda: s.get(edge + "/health", timeout=1).ok)
         return proc
 
@@ -842,9 +858,14 @@ def remote(req, local_only):
     assert doc["grants"]["capped"]["limit"] == 64
 
     def profiles(user):
-        profile = s.get(
+        response = s.get(
             base + "/sub/" + user["sub_token"] + "?format=singbox", timeout=5
-        ).json()
+        )
+        if response.status_code == 503:
+            assert response.headers["Retry-After"] == "15"
+            return []
+        response.raise_for_status()
+        profile = response.json()
         return [o["server"] for o in profile["outbounds"] if o["type"] == "vless"]
 
     def reject_ack(lease):
@@ -875,7 +896,7 @@ def remote(req, local_only):
     baseline = usage()
     agent = start(
         [bin_dir + "/didvan-agent"],
-        DIDVAN_CONTROLLER_URL=base,
+        DIDVAN_CONTROLLER_URL="http://127.0.0.1:1," + base,
         DIDVAN_NODE_NAME=node,
         DIDVAN_API_KEY=key,
         DIDVAN_ZURVAN_API_URL=edge,
@@ -907,6 +928,7 @@ def remote(req, local_only):
         return v["bytes_up"] + v["bytes_down"]
 
     wait_for(lambda: peer_bytes() == 131072)
+    agent.send_signal(19)
     proc.kill()
     proc.wait()
     c.close()
@@ -916,6 +938,10 @@ def remote(req, local_only):
     print("PASS core rejects managed config without ledger")
     proc = edge_start()
     assert peer_bytes() == 131072 and edge_snapshot().json()["runtime_id"] == ledger
+    connect(survivor["id"]).close()
+    denied(capped["id"])
+    agent.send_signal(18)
+    print("PASS offline restart retains prior ceiling")
     wait_for(lambda: usage() == baseline + 131072, 25)
     print("PASS crash recovery and remote usage")
     snapshot = edge_snapshot().json()
@@ -959,6 +985,15 @@ def remote(req, local_only):
     assert "127.0.0.1:19090" in Path("edge.toml").read_text()
     denied(peer["id"])
     print("PASS remote revocation while local core is stopped, peer stays up")
+    if os.getenv("GOZAR_EDGE_LEASE_SECONDS") == "900":
+        agent.terminate()
+        agent.wait(timeout=10)
+        time.sleep(20)
+        assert not profiles(survivor)
+        connect(survivor["id"]).close()
+        denied(capped["id"])
+        print("PASS offline authorization outlives discovery without resetting quota")
+        return
     zombie = connect(survivor["id"])
     agent.kill()
     agent.wait()
@@ -967,6 +1002,31 @@ def remote(req, local_only):
     denied(survivor["id"])
     wait_for(lambda: not profiles(survivor))
     print("PASS expired lease closes established sessions and blocks new sessions")
+    proc.terminate()
+    proc.wait(timeout=10)
+    launcher = Path(__file__).resolve().parents[1] / "deploy/edge/edge.sh"
+    os.environ["PATH"] = bin_dir + ":" + str(Path(core).parent) + ":" + os.environ["PATH"]
+    Path("edge.toml").unlink()
+    package = start(
+        [str(launcher)],
+        DIDVAN_CONTROLLER_URL=base,
+        DIDVAN_NODE_NAME=node,
+        DIDVAN_API_KEY=key,
+        DIDVAN_ZURVAN_TOKEN=edge_token,
+        DIDVAN_HEARTBEAT_SECS="5",
+        GOZAR_EDGE_READINESS="1",
+        GOZAR_EDGE_PORT="12345",
+        THEHOLE_OFFLINE_MAX_SECS="900",
+    )
+    try:
+        wait_for(lambda: s.get(edge + "/health", timeout=2).status_code == 200, 20)
+        connect(survivor["id"]).close()
+        denied(capped["id"])
+        print("PASS edge launcher requires confirmed policy and keeps the ledger")
+    finally:
+        package.terminate()
+        package.wait(timeout=10)
+
 
 
 with tempfile.TemporaryDirectory() as work:

@@ -57,7 +57,15 @@ pub fn build_router(state: AppState) -> Router {
         ));
 
     let probe = state.clone();
+    let live = state.db.clone();
     let mut root_router = Router::new()
+        .route("/live", get(move || async move {
+            if live.count_admins().await.is_ok() {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }))
         .route("/health", get(move || async move {
             if probe.db.count_admins().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE;

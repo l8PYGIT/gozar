@@ -727,6 +727,11 @@ pub fn render_subscription<'a>(
             .then_with(|| a.created_at.cmp(&b.created_at))
     });
 
+    let probe = std::env::var("GOZAR_FAILOVER_PROBE_URL").ok()
+        .and_then(|v| reqwest::Url::parse(&v).ok())
+        .filter(|url| url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none())
+        .map_or_else(|| "https://www.gstatic.com/generate_204".to_owned(), |url| url.to_string());
     match format {
         "clash" => {
             let mut yaml = String::from("mixed-port: 7890\nallow-lan: false\nmode: rule\nproxies:\n");
@@ -749,6 +754,8 @@ pub fn render_subscription<'a>(
 
                 match proto {
                     "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2" | "tuic" => {
+                        let label = format!("{} · {name}", proxy_names.len()+1);
+                        let name = label.as_str();
                         proxy_names.push(name.to_owned());
                         let clash_type = if proto == "shadowsocks" { "ss" } else { proto };
                         let _ = writeln!(yaml, "  - name: \"{}\"", escape_toml(name));
@@ -854,10 +861,19 @@ pub fn render_subscription<'a>(
                 }
             }
             let _ = writeln!(yaml, "proxy-groups:\n  - name: Didvan\n    type: select\n    proxies:");
+            if proxy_names.len() > 1 {
+                let _ = writeln!(yaml, "      - Auto");
+            }
             for name in &proxy_names {
                 let _ = writeln!(yaml, "      - \"{}\"", escape_toml(name));
             }
-            let _ = writeln!(yaml, "      - DIRECT\nrules:\n  - MATCH,Didvan");
+            if proxy_names.len() > 1 {
+                let _ = writeln!(yaml, "  - name: Auto\n    type: fallback\n    url: \"{probe}\"\n    interval: 60\n    proxies:");
+                for name in &proxy_names {
+                    let _ = writeln!(yaml, "      - \"{}\"", escape_toml(name));
+                }
+            }
+            let _ = writeln!(yaml, "rules:\n  - MATCH,Didvan");
             ("text/yaml; charset=utf-8", yaml)
         }
         "singbox" => {
@@ -994,6 +1010,10 @@ pub fn render_subscription<'a>(
                     tags.push(tag);
                     outbounds.push(Value::Object(obj));
                 }
+            }
+            if tags.len() > 1 {
+                outbounds.push(serde_json::json!({"tag":"auto","type":"urltest","outbounds":tags,"url":probe,"interval":"1m","tolerance":50}));
+                tags.insert(0, "auto".to_owned());
             }
             outbounds.push(serde_json::json!({ "tag": "proxy", "type": "selector", "outbounds": tags }));
             outbounds.push(serde_json::json!({ "tag": "direct", "type": "direct" }));
@@ -1170,6 +1190,10 @@ pub fn render_subscription<'a>(
                         let _ = writeln!(toml, "service_name = \"{}\"", escape_toml(s));
                     }
                 }
+            }
+            if tags.len() > 1 {
+                let _ = writeln!(toml, "\n[[outbounds]]\ntag = \"auto\"\ntype = \"url-test\"\nurl = \"{probe}\"\ninterval_secs = 60\ntolerance_ms = 50\noutbounds = [{}]", tags.join(", "));
+                tags.insert(0, "\"auto\"".to_owned());
             }
             if !tags.is_empty() {
                 let _ = writeln!(toml, "\n[[outbounds]]\ntag = \"proxy\"\ntype = \"selector\"\noutbounds = [{}]", tags.join(", "));
@@ -1465,5 +1489,32 @@ mod tests {
             assert!(toml.contains(&format!("protocol = \"{proto}\"")));
             assert!(toml.contains(&format!("domain = \"{proto}.tun.example.com\"")));
         }
+    }
+
+    #[test]
+    fn failover_only_includes_authorized_routes() -> Result<(), serde_json::Error> {
+        let sub = sample_sub();
+        let mut a = base_inbound("vless", 443);
+        a.allow_all_users = true;
+        a.is_enabled = true;
+        let mut b = base_inbound("vless", 444);
+        b.tag = "second".into();
+        b.allow_all_users = true;
+        b.is_enabled = true;
+        let mut c = b.clone();
+        c.tag = "forbidden".into();
+        c.allow_all_users = false;
+        let render = |fmt: &str, list: &[InboundRecord]| render_subscription(fmt, "a.test", None, &sub, list, std::iter::empty(), &[]).1;
+        let list = [a,b,c];
+        let yaml = render("clash", &list);
+        assert!(yaml.contains("type: fallback") && !yaml.contains("DIRECT"));
+        let doc: Value = serde_json::from_str(&render("singbox", &list))?;
+        assert_eq!(doc["outbounds"][2]["type"], "urltest");
+        assert_eq!(doc["outbounds"][3]["outbounds"][0], "auto");
+        assert!(!doc.to_string().contains("forbidden"));
+        assert!(!render("singbox", &list[..1]).contains("urltest"));
+        let toml = render("zurvan", &list);
+        assert!(toml.contains("url-test") && !toml.contains("forbidden"));
+        Ok(())
     }
 }

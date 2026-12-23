@@ -57,6 +57,25 @@ struct ServerArgs {
     init_password: Option<String>,
 }
 
+fn controller_owner(args: &ServerArgs) -> Option<std::fs::File> {
+    if didvan_server::sync::managed()
+        && !args.init_only
+        && !args.reset_password
+        && (args.master_key == "didvan-dev-master-key-change-me"
+            || args.master_key.len() < 32
+            || args.zurvan_token.as_deref().is_none_or(|t| t.len() < 32))
+    {
+        error!("managed operation requires private master and core secrets of at least 32 bytes");
+        std::process::exit(1);
+    }
+    let standby = std::env::var("GOZAR_HA_STANDBY").as_deref() == Ok("1")
+        && !args.init_only && !args.reset_password;
+    Database::writer_lock(&args.database_url, standby).unwrap_or_else(|err| {
+        error!(%err, "cannot acquire exclusive controller ownership");
+        std::process::exit(1);
+    })
+}
+
 #[tokio::main]
 async fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -70,16 +89,7 @@ async fn main() {
 
     let args = ServerArgs::parse();
 
-    if didvan_server::sync::managed()
-        && !args.init_only
-        && !args.reset_password
-        && (args.master_key == "didvan-dev-master-key-change-me"
-            || args.master_key.len() < 32
-            || args.zurvan_token.as_deref().is_none_or(|t| t.len() < 32))
-    {
-        error!("managed operation requires private master and core secrets of at least 32 bytes");
-        std::process::exit(1);
-    }
+    let _writer = controller_owner(&args);
     let db = match Database::connect(&args.database_url).await {
         Ok(db) => db,
         Err(err) => {

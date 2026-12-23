@@ -36,6 +36,78 @@ struct AgentArgs {
     heartbeat_secs: u64,
 }
 
+fn endpoints(input: &str) -> Option<Vec<String>> {
+    let urls: Vec<_> = input
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .collect();
+    (urls.len() <= 8
+        && urls.iter().all(|s| {
+            reqwest::Url::parse(s).is_ok_and(|url| {
+                url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && (url.scheme() == "https"
+                        || (url.scheme() == "http"
+                            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+            })
+        }))
+    .then_some(urls)
+}
+
+fn retryable(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout() || err.status().is_some_and(|s| s.is_server_error())
+}
+
+fn readiness() -> tokio::sync::watch::Sender<Option<std::time::Instant>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (tx, mut rx) = tokio::sync::watch::channel::<Option<std::time::Instant>>(None);
+    if std::env::var("GOZAR_EDGE_READINESS").as_deref() == Ok("1") {
+        tokio::spawn(async move {
+            if rx.changed().await.is_err() {
+                return;
+            }
+            let listener = tokio::net::TcpListener::bind("0.0.0.0:19090")
+                .await
+                .unwrap_or_else(|_| std::process::exit(1));
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut buf = [0; 512];
+                if !matches!(tokio::time::timeout(Duration::from_secs(1),client.read(&mut buf)).await,Ok(Ok(n)) if buf[..n].starts_with(b"GET /health HTTP/"))
+                {
+                    continue;
+                }
+                let fresh = rx
+                    .borrow()
+                    .is_some_and(|deadline| deadline > std::time::Instant::now());
+                let listening = match std::env::var("GOZAR_EDGE_PORT") {
+                    Err(_) => true,
+                    Ok(port) => {
+                        matches!(port.parse::<u16>(), Ok(1..=65535))
+                            && tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+                                .await
+                                .is_ok()
+                    }
+                };
+                let status = if fresh && listening {
+                    "200 OK"
+                } else {
+                    "503 Unavailable"
+                };
+                let response =
+                    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    client.write_all(response.as_bytes()),
+                )
+                .await;
+            }
+        });
+    }
+    tx
+}
+
 #[tokio::main]
 #[allow(clippy::too_many_lines)]
 async fn main() {
@@ -47,12 +119,8 @@ async fn main() {
         .init();
 
     let args = AgentArgs::parse();
-    let ok_url = reqwest::Url::parse(&args.controller_url).is_ok_and(|url| {
-        url.scheme() == "https"
-            || (url.scheme() == "http"
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
-    });
-    if !ok_url
+    let urls = endpoints(&args.controller_url).unwrap_or_default();
+    if urls.is_empty()
         || args.api_key.as_deref().is_none_or(str::is_empty)
         || args
             .zurvan_token
@@ -65,10 +133,6 @@ async fn main() {
         );
         std::process::exit(1);
     }
-    let base = args.controller_url.trim_end_matches('/');
-    let heartbeat_url = format!("{base}/api/v1/agent/heartbeat");
-    let sync_url = format!("{base}/api/v1/agent/sync");
-    let traffic_url = format!("{base}/api/v1/agent/traffic/snapshot");
     let core = match didvan_zurvan::ZurvanApiClient::new(
         &args.zurvan_api_url,
         args.zurvan_token.as_deref(),
@@ -81,16 +145,31 @@ async fn main() {
     };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .unwrap_or_else(|_| std::process::exit(1));
 
+    let ready = readiness();
     let mut sys = System::new();
     let mut last_config = String::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(args.heartbeat_secs.max(5)));
-    info!(node = %args.node_name, controller = %heartbeat_url, "didvan-agent started");
+    info!(node = %args.node_name, controllers = urls.len(), "didvan-agent started");
 
+    let mut preferred = 0;
+    let mut attempts = 0;
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        ticker.tick().await;
+        if attempts == 0 || attempts >= urls.len() {
+            ticker.tick().await;
+            attempts = 0;
+        }
+        let retry = attempts + 1;
+        attempts = 0;
+        let base = &urls[preferred];
+        let heartbeat_url = format!("{base}/api/v1/agent/heartbeat");
+        let sync_url = format!("{base}/api/v1/agent/sync");
+        let traffic_url = format!("{base}/api/v1/agent/traffic/snapshot");
+
         sys.refresh_cpu_usage();
         sys.refresh_memory();
 
@@ -113,11 +192,21 @@ async fn main() {
                 if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
                     request = request.bearer_auth(key.trim());
                 }
-                if let Err(err) = request
+                let report_result = request
                     .send()
                     .await
-                    .and_then(reqwest::Response::error_for_status)
+                    .and_then(reqwest::Response::error_for_status);
+                if report_result
+                    .as_ref()
+                    .is_ok_and(|r| !r.status().is_success())
                 {
+                    continue;
+                }
+                if let Err(err) = report_result {
+                    if retryable(&err) {
+                        preferred = (preferred + 1) % urls.len();
+                        attempts = retry;
+                    }
                     warn!(%err, "snapshot rejected, withholding renewal");
                     continue;
                 }
@@ -135,7 +224,16 @@ async fn main() {
         if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
             sync_req = sync_req.bearer_auth(key.trim());
         }
-        if let Ok(resp) = sync_req.send().await
+        let response = sync_req
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        if response.as_ref().is_err_and(retryable) {
+            preferred = (preferred + 1) % urls.len();
+            attempts = retry;
+            continue;
+        }
+        if let Ok(resp) = response
             && resp.status().is_success()
             && let Ok(mut sync_data) = resp.json::<AgentSyncResponse>().await
             && sync_data.ledger == ledger
@@ -160,6 +258,7 @@ async fn main() {
                     file.write_all(sync_data.config_toml.as_bytes())?;
                     file.as_file().sync_all()?;
                     file.persist(path).map_err(|e| e.error)?;
+                    std::fs::File::open(dir)?.sync_all()?;
                     last_config.clone_from(&sync_data.config_toml);
                 }
                 Ok::<_, std::io::Error>(())
@@ -171,7 +270,7 @@ async fn main() {
                         Ok(health) => (health.active_connections, health.online_users),
                         Err(err) => {
                             warn!(%err, "local core unavailable");
-                            (0, std::collections::BTreeMap::new())
+                            continue;
                         }
                     };
 
@@ -187,11 +286,25 @@ async fn main() {
                     if let Some(key) = args.api_key.as_deref().filter(|s| !s.trim().is_empty()) {
                         req = req.bearer_auth(key.trim());
                     }
-                    if let Err(err) = req
+                    let ack = req
                         .send()
                         .await
-                        .and_then(reqwest::Response::error_for_status)
-                    {
+                        .and_then(reqwest::Response::error_for_status);
+                    if ack.as_ref().is_ok_and(|r| r.status().is_success()) {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default();
+                        let until = Duration::from_secs(sync_data.until.unsigned_abs());
+                        let validity = until
+                            .saturating_sub(now)
+                            .min(Duration::from_secs(args.heartbeat_secs * 3));
+                        ready.send_replace(Some(std::time::Instant::now() + validity));
+                    }
+                    if let Err(err) = ack {
+                        if retryable(&err) {
+                            preferred = (preferred + 1) % urls.len();
+                            attempts = retry;
+                        }
                         warn!(error = %err, "controller heartbeat failed; retrying next interval");
                     }
                 }
@@ -200,5 +313,19 @@ async fn main() {
         } else {
             warn!("no valid node policy, lease will expire");
         }
+    }
+}
+
+#[test]
+fn rejects_unsafe_controller_lists() {
+    assert!(endpoints("https://a,http://127.0.0.1:8").is_some());
+    for bad in [
+        "https://a,http://b",
+        "https://a,",
+        "https://user@a",
+        "https://a?secret",
+        "https://a#f",
+    ] {
+        assert!(endpoints(bad).is_none());
     }
 }

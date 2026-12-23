@@ -6,6 +6,8 @@ Public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) for [thehole](htt
 
 See [the isolated vpnforgods stack guide](RUSTOPS.md) for image builds, private networking, persistent storage and deployment checks.
 
+[Remote fleet, offline authorization, HA and failover](RUSTOPS.md#remote-edges)
+
 ## Worker branch
 
 This branch adds an optional [Cloudflare Worker over WSS](worker/README.md). Build both projects from their matching Worker branches. The v0.2.0 release archives do not include this feature. The protected VLESS inbound requires TLS and a separate relay token.

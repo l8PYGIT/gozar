@@ -393,6 +393,13 @@ pub async fn public_sub_endpoint(
         return Err(ApiError::NotFound("subscription not available".into()));
     }
     let (inbounds, _) = visible_inbounds(&state, sub.id).await?;
+    if inbounds.is_empty() && crate::sync::managed() {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "15"), (header::CACHE_CONTROL, "no-store")],
+            "No confirmed route available",
+        ).into_response());
+    }
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
