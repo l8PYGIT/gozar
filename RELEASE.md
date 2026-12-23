@@ -52,3 +52,9 @@ Managed profiles are limited to VLESS. The isolated reference test covers VLESS 
 - Register each edge, bind enabled inbounds with `PUT /api/v1/nodes/{uuid}/inbounds` using an array of inbound UUIDs, then issue a `read_only` key named `edge:<node UUID>` for that node. The four-letter prefix and UUID bind the credential to agent routes. Only share outbound and routing configuration with trusted operators.
 - Send `POST /api/v1/users` with username, `inbound_ids`, `traffic_limit_bytes` (zero means unlimited), `reset_strategy`, `ip_limit`, optional `lifetime_seconds`, optional `node_ids` and a stable `operation_id` UUID. Without nodes the allocation is local. Use the same operation ID and payload for retries. A successful replay returns 200 with the same account. A changed payload, deleted original or duplicate username returns 409. Never derive connection credentials from the order ID.
 - Use `GET /api/v1/users?username=...` for reconciliation. Use `PUT /api/v1/users/{id}` with an absolute `expire_at` or `clear_expiry` for changes. Rotating a subscription token leaves the VLESS UUID unchanged. A remote assignment is eventually applied. A removal may already be committed when a local core error returns 502. Verify state after a failed request.
+
+## Portal paths
+
+Direct browser requests for the public portal load their assets from the site root even when the administration panel uses a custom prefix. If the panel itself uses the portal path, the UI shares the public subscription URL instead. Raw subscription formats still require a valid token. Check both installations by running the isolated lifecycle lab with `GOZAR_PORTAL=/`, `GOZAR_PORTAL=/control` and `GOZAR_PORTAL=/portal` in separate runs. Use the Groups page for inbound group management.
+
+The root asset fix and consolidation of group editing adapt [Didvan PR 3](https://github.com/Zurvan-Core/Didvan/pull/3).

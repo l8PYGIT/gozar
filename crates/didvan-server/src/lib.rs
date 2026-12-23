@@ -70,6 +70,12 @@ pub fn build_router(state: AppState) -> Router {
             "/.well-known/acme-challenge/{token}",
             get(routes::system::acme_challenge_handler),
         );
+    if prefix != "/portal" && !prefix.starts_with("/portal/") {
+        root_router = root_router.route(
+            "/portal/{token}",
+            get(|| async { assets::serve_public_sub_html() }),
+        );
+    }
     if !prefix.is_empty() && prefix != "/" {
         root_router = root_router.route(
             &format!("{prefix}/api/v1/public/sub/{{token}}"),

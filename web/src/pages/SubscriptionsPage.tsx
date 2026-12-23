@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { Drawer } from "vaul";
 import { CopyableField } from "@/components/ui/origin-inputs";
 import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
-import { proxyApi, type ShareUriItem, type SubscriptionProfile } from "@/lib/api";
+import { proxyApi, publicPortalUrl, type ShareUriItem, type SubscriptionProfile } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatBytes } from "@/lib/utils";
 
@@ -130,7 +130,7 @@ export function SubscriptionsPage() {
                     <Button size="sm" variant="secondary" onClick={() => openShareDrawer(sub)}>
                       <QrCode className="h-3.5 w-3.5" />{t("Share & QR")}</Button>
                     <a
-                      href={`${baseOrigin}/portal/${sub.sub_token}`}
+                      href={publicPortalUrl(sub.sub_token)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#6E6E6E]/35 text-[#FDFDFD]/80 hover:border-[#007BB5] hover:text-[#FDFDFD]"
@@ -186,7 +186,7 @@ export function SubscriptionsPage() {
                 />
                 <CopyableField
                   label="Public User Portal"
-                  value={`${baseOrigin}/portal/${selectedSub.sub_token}`}
+                  value={publicPortalUrl(selectedSub.sub_token)}
                 />
                 <div className="space-y-2 pt-2 border-t border-[#6E6E6E]/25">
                   <div className="text-xs font-medium text-[#6E6E6E]">{t("Individual Inbound Share URIs")}</div>

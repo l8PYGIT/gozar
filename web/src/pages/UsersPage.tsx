@@ -23,7 +23,7 @@ import { CopyableField } from "@/components/ui/origin-inputs";
 import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { opsApi, proxyApi, type ShareUriItem, type UserRecord } from "@/lib/api";
+import { opsApi, proxyApi, publicPortalUrl, type ShareUriItem, type UserRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { EASE_OUT, SPRING_RAIL, STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { copyToClipboard, formatBytes, formatLabel } from "@/lib/utils";
@@ -1290,7 +1290,7 @@ export function UsersPage() {
                   {copiedSub ? "Copied Sub Link" : "Copy Subscription Link"}
                 </Button>
                 <a
-                  href={`${baseOrigin}/portal/${infoClient.sub_token}`}
+                  href={publicPortalUrl(infoClient.sub_token)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#6E6E6E] px-3.5 text-xs font-medium text-[#FDFDFD] hover:bg-[#7D7D7D]"

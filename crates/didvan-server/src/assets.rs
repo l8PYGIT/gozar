@@ -67,21 +67,7 @@ pub fn serve_public_sub_html() -> Response {
         )
             .into_response();
     };
-    let raw = index.data.as_ref();
-    let bytes = match std::str::from_utf8(raw) {
-        Ok(html) => html
-            .replacen(
-                "<head>",
-                "<head>\n    <base href=\"/\" />\n    <script>window.__DIDVAN_PUBLIC_SUB__=true;</script>",
-                1,
-            )
-            .replace("src=\"./assets/", "src=\"/assets/")
-            .replace("href=\"./assets/", "href=\"/assets/")
-            .replace("href=\"./logo.png\"", "href=\"/logo.png\"")
-            .replace("href=\"./manifest.webmanifest\"", "href=\"/manifest.webmanifest\"")
-            .into_bytes(),
-        Err(_) => raw.to_vec(),
-    };
+    let bytes = render_html("", index.data.as_ref(), true);
     asset_response("index.html", bytes)
 }
 
@@ -97,17 +83,22 @@ pub async fn serve_public_asset(uri: Uri) -> Response {
 }
 
 fn render_index_html(prefix: &str, raw: &[u8]) -> Vec<u8> {
-    if prefix.is_empty() || prefix == "/" {
-        return raw.to_vec();
-    }
+    render_html(prefix.trim_end_matches('/'), raw, false)
+}
 
+fn render_html(prefix: &str, raw: &[u8], public: bool) -> Vec<u8> {
     let Ok(html) = std::str::from_utf8(raw) else {
         return raw.to_vec();
     };
 
-    let prefix_json = serde_json::to_string(prefix).unwrap_or_else(|_| "\"\"".to_owned());
+    let bootstrap = if public {
+        "window.__DIDVAN_PUBLIC_SUB__=true;".to_owned()
+    } else {
+        let prefix_json = serde_json::to_string(prefix).unwrap_or_default();
+        format!("window.__DIDVAN_BASE_PATH__={prefix_json};")
+    };
     let head_injection = format!(
-        "<head>\n    <base href=\"{prefix}/\" />\n    <script>window.__DIDVAN_BASE_PATH__={prefix_json};</script>"
+        "<head>\n    <base href=\"{prefix}/\" />\n    <script>{bootstrap}</script>"
     );
 
     html.replacen("<head>", &head_injection, 1)

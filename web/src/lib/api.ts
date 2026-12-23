@@ -143,6 +143,12 @@ export function getBasePath(): string {
   return raw.endsWith("/") ? raw.slice(0, -1) : raw;
 }
 
+export function publicPortalUrl(token: string): string {
+  const panel = getBasePath();
+  const route = panel === "/portal" || panel.startsWith("/portal/") ? "sub" : "portal";
+  return `${window.location.origin}/${route}/${encodeURIComponent(token)}`;
+}
+
 export function stripBasePath(pathname: string): string {
   const base = getBasePath();
   if (!base) {

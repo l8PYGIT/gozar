@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import socket
 import socketserver
 import subprocess
@@ -10,6 +11,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urljoin
 
 import requests
 
@@ -174,6 +176,51 @@ def soak(user, url, token, connect=connect):
             time.sleep(min(30, duration - elapsed))
 
 
+def check_portal(prefix):
+    panel = prefix.rstrip("/")
+    paths = [
+        panel + "/nodes",
+        panel + "/nodes/",
+        panel + "/groups",
+        panel + "/portal/dummy",
+        "/sub/dummy",
+    ]
+    if panel != "/portal":
+        paths.append("/portal/dummy")
+    for path in dict.fromkeys(paths):
+        response = s.get(
+            base + path,
+            headers={"Accept": "text/html", "User-Agent": "Mozilla/5.0 Chrome/120.0"},
+            timeout=5,
+        )
+        assert response.status_code == 200, path
+        root = re.search(r'<base href="([^"]+)"', response.text)
+        assert root, path
+        public = path == "/sub/dummy" or (
+            path == "/portal/dummy" and panel != "/portal"
+        )
+        expected = "/" if public else panel + "/"
+        assert root.group(1) == expected
+        if public:
+            assert "__DIDVAN_PUBLIC_SUB__=true" in response.text
+            assert "__DIDVAN_BASE_PATH__" not in response.text
+        resources = re.findall(r'(?:src|href)="([^"]+\.(?:js|css))"', response.text)
+        assert any(item.endswith(".js") for item in resources)
+        assert any(item.endswith(".css") for item in resources)
+        for item in resources:
+            target = urljoin(urljoin(response.url, root.group(1)), item)
+            assert target.startswith(base + expected + "assets/")
+            asset = s.get(target, timeout=5)
+            assert asset.status_code == 200
+            mime = "javascript" if item.endswith(".js") else "text/css"
+            assert mime in asset.headers["Content-Type"], (path, item)
+        print("PASS portal", prefix, path)
+    assert s.get(base + "/api/v1/public/sub/dummy", timeout=5).status_code == 404
+    assert s.get(base + "/sub/dummy?format=raw", timeout=5).status_code == 404
+    if panel:
+        assert s.get(base + "/nodes", timeout=5).status_code == 404
+
+
 def run():
     socketserver.ThreadingTCPServer.request_queue_size = 64
     echo = socketserver.ThreadingTCPServer(("127.0.0.1", 18787), Echo)
@@ -184,6 +231,7 @@ def run():
     panel = start(
         [bin_dir + "/didvan-server"],
         DIDVAN_LISTEN="127.0.0.1:8888",
+        DIDVAN_PANEL_PATH=os.getenv("GOZAR_PORTAL", "/"),
         DIDVAN_INIT_USERNAME="labadmin",
         DIDVAN_INIT_PASSWORD=password,
         DIDVAN_MASTER_KEY=master,
@@ -194,6 +242,8 @@ def run():
     )
     wait_for(lambda: s.get("http://127.0.0.1:9090/health", timeout=1).ok)
     wait_for(lambda: s.get(base + "/", timeout=2).status_code < 500)
+    if prefix := os.getenv("GOZAR_PORTAL"):
+        return check_portal(prefix)
     login = call("/auth/login", {"username": "labadmin", "password": password})
     s.headers.update({"X-CSRF-Token": login["csrf_token"]})
     ib = call(
