@@ -90,7 +90,11 @@ impl ZurvanApiClient {
             .ok_or(ApiClientError::InvalidConfig)?;
         api.insert(
             "rest_listen".into(),
-            toml::Value::String(format!("{host}:{port}")),
+            toml::Value::String(if managed && crate::external_core() {
+                "0.0.0.0:9090".to_owned()
+            } else {
+                format!("{host}:{port}")
+            }),
         );
         if managed {
             api.insert("require_ledger".into(), toml::Value::Boolean(true));

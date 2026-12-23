@@ -253,7 +253,7 @@ async fn visible_inbounds(
                 visible.extend(all.iter().cloned());
                 count += 1;
                 continue;
-            } else if state.zurvan.supervisor.snapshot().await.pid.is_some()
+            } else if (didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some())
                 && let Some(lease) = state.applied.get(&node.id)
             {
                 visible.extend(all.iter().filter(|ib| lease.permits(id, ib)).cloned());

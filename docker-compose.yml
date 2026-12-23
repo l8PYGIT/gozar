@@ -1,19 +1,23 @@
 services:
-  didvan:
-    build: .
-    container_name: didvan-server
+  panel:
+    image: ghcr.io/l8pygit/gozar:rustops
+    pull_policy: always
     restart: unless-stopped
     ports:
-      - "8443:8443"
+      - "127.0.0.1:8443:8443"
     environment:
       DIDVAN_LISTEN: "0.0.0.0:8443"
-      DIDVAN_DATABASE_URL: "sqlite:///var/lib/didvan/didvan.db"
-      DIDVAN_MASTER_KEY: "${DIDVAN_MASTER_KEY:-change-this-master-key-in-production}"
-      DIDVAN_ZURVAN_API: "${DIDVAN_ZURVAN_API:-http://127.0.0.1:9090}"
-      DIDVAN_SECURE_COOKIES: "${DIDVAN_SECURE_COOKIES:-false}"
-    volumes:
-      - didvan_data:/var/lib/didvan
-      - /etc/zurvan:/etc/zurvan
-
-volumes:
-  didvan_data:
+      DIDVAN_DATABASE_URL: "${DIDVAN_DATABASE_URL:?required}"
+      DIDVAN_MASTER_KEY: "${DIDVAN_MASTER_KEY:?required}"
+      DIDVAN_ZURVAN_API: "${DIDVAN_ZURVAN_API:-http://thehole:9090}"
+      DIDVAN_ZURVAN_TOKEN: "${DIDVAN_ZURVAN_TOKEN:?required}"
+      DIDVAN_INIT_USERNAME: "${DIDVAN_INIT_USERNAME:?required}"
+      DIDVAN_INIT_PASSWORD: "${DIDVAN_INIT_PASSWORD:?required}"
+      DIDVAN_ZURVAN_CONFIG: /data/zurvan.toml
+      DIDVAN_SECURE_COOKIES: "true"
+      GOZAR_EXTERNAL_CORE: "1"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/health"]
+      interval: 15s
+      timeout: 7s
+      retries: 3

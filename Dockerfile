@@ -1,24 +1,26 @@
-FROM node:24-slim AS frontend
-RUN corepack enable
+FROM ghcr.io/l8pygit/thehole:rustops AS core
+FROM node:24-bookworm-slim AS frontend
 WORKDIR /app/web
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN npm install -g pnpm@10.34.10
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN --mount=type=cache,target=/pnpm/store pnpm install --frozen-lockfile --store-dir=/pnpm/store
 COPY web/ ./
 RUN pnpm build
 
-FROM rust:1.90-bookworm AS backend
+FROM rust:1.99.1-bookworm AS backend
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
-COPY crates/ ./crates/
+COPY crates/ crates/
 COPY --from=frontend /app/web/dist ./web/dist
-RUN cargo build --release -p didvan-server -p didvan-agent
+ENV CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,target=/app/target cargo build --release --locked -p didvan-server -p didvan-agent && cp target/release/didvan-server target/release/didvan-agent /
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=backend /app/target/release/didvan-server /usr/local/bin/didvan-server
-COPY --from=backend /app/target/release/didvan-agent /usr/local/bin/didvan-agent
-VOLUME ["/var/lib/didvan"]
-ENV DIDVAN_LISTEN=0.0.0.0:8443
-ENV DIDVAN_DATABASE_URL=sqlite:///var/lib/didvan/didvan.db
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 -m 700 /data
+COPY --from=backend /didvan-server /didvan-agent /usr/local/bin/
+COPY --from=core /usr/local/bin/zurvan /usr/local/bin/zurvan
+WORKDIR /data
+USER 10001:10001
 EXPOSE 8443
 ENTRYPOINT ["/usr/local/bin/didvan-server"]

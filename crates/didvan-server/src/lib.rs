@@ -56,7 +56,24 @@ pub fn build_router(state: AppState) -> Router {
             ip_allowlist_middleware,
         ));
 
+    let probe = state.clone();
     let mut root_router = Router::new()
+        .route("/health", get(move || async move {
+            if probe.db.count_admins().await.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
+            if didvan_zurvan::external_core() {
+                let Ok(snapshot) = probe.zurvan.api.snapshot().await else {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                };
+                if !snapshot.durable || !probe.applied.iter().any(|entry| {
+                    entry.active() && Some(entry.value().id) == snapshot.applied_lease
+                }) {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+            }
+            StatusCode::OK
+        }))
         .route("/metrics", get(routes::ops::prometheus_metrics))
         .route("/sub/{token}", get(routes::subscriptions::public_sub_endpoint))
         .route(

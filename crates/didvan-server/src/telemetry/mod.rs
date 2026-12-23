@@ -118,8 +118,8 @@ pub fn spawn_telemetry_tasks(
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
-            let snap = zurvan.supervisor.snapshot().await;
-            let health = zurvan.api.health().await.ok();
+            let status = zurvan.status().await;
+            let health = status.health;
             let stats = zurvan.api.query_stats(false).await.ok();
 
             let (total_up, total_down) = stats.map_or((0, 0), |s| {
@@ -133,7 +133,7 @@ pub fn spawn_telemetry_tasks(
 
             zurvan_bus.publish(WsServerEvent::ZurvanMetrics(ZurvanMetricsSnapshot {
                 timestamp: Utc::now(),
-                supervisor_state: snap.state,
+                supervisor_state: status.supervisor_state,
                 active_connections: health.as_ref().map_or(0, |h| h.active_connections),
                 dynamic_users: health.as_ref().map_or(0, |h| h.dynamic_users),
                 generation: health.as_ref().map_or(0, |h| h.generation),

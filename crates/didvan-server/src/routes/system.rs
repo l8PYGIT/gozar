@@ -518,7 +518,9 @@ pub async fn issue_tls_cert(
             let key_data = tokio::fs::read_to_string(&key_path)
                 .await
                 .map_err(|e| ApiError::BadRequest(format!("cannot read {key_path_str}: {e}")))?;
-            if !cert_data.contains("BEGIN CERTIFICATE") || !key_data.contains("PRIVATE KEY") {
+            let has_certificate = cert_data.contains("BEGIN CERTIFICATE");
+            let has_private_key = key_data.contains("PRIVATE KEY");
+            if !has_certificate || !has_private_key {
                 return Err(ApiError::BadRequest(
                     "custom certificate or private key is not valid PEM".to_owned(),
                 ));

@@ -88,6 +88,9 @@ pub async fn start_core(
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    if didvan_zurvan::external_core() {
+        return Err(ApiError::Conflict("Manage the external core in RustOps".into()));
+    }
     let _lock = state.config_lock.lock().await;
     ensure_config_exists(&state).await?;
     state
@@ -116,6 +119,9 @@ pub async fn stop_core(
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    if didvan_zurvan::external_core() {
+        return Err(ApiError::Conflict("Manage the external core in RustOps".into()));
+    }
     let _lock = state.config_lock.lock().await;
     collect_before_stop(&state).await?;
     state
@@ -137,6 +143,9 @@ pub async fn restart_core(
     auth: AuthContext,
 ) -> Result<Json<ZurvanStatusResponse>, ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    if didvan_zurvan::external_core() {
+        return Err(ApiError::Conflict("Manage the external core in RustOps".into()));
+    }
     let _lock = state.config_lock.lock().await;
     collect_before_stop(&state).await?;
     ensure_config_exists(&state).await?;

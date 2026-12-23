@@ -92,6 +92,7 @@ pub fn validate_managed(protocol: &str, tls_json: &str) -> Result<(), ApiError> 
 
 pub fn managed() -> bool {
     std::env::var_os("THEHOLE_LEDGER").is_some()
+        || didvan_zurvan::external_core()
 }
 
 pub async fn policy(
@@ -145,7 +146,11 @@ pub async fn policy(
         &dns,
         &users,
         &bindings,
-        state.zurvan.api.base_url(),
+        if didvan_zurvan::external_core() {
+            "http://0.0.0.0:9090"
+        } else {
+            state.zurvan.api.base_url()
+        },
         None,
     );
     let ttl = std::env::var("GOZAR_LEASE_SECONDS")

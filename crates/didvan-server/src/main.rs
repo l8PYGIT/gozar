@@ -108,8 +108,12 @@ async fn main() {
         error!(error = %err, "failed to recover interrupted provisioning");
         std::process::exit(1);
     }
-    if args.init_username.is_some() && args.init_password.is_some() {
-        let _ = bootstrap_admin(&db, args.init_username.as_deref(), args.init_password.as_deref()).await;
+    if args.init_username.is_some()
+        && args.init_password.is_some()
+        && let Err(err) = bootstrap_admin(&db, args.init_username.as_deref(), args.init_password.as_deref()).await
+    {
+        error!(error = %err, "failed to initialize admin account");
+        std::process::exit(1);
     }
 
     if args.master_key == "didvan-dev-master-key-change-me" {
@@ -155,7 +159,9 @@ async fn main() {
     )
     .with_listen(args.listen);
 
-    spawn_zurvan_autostart(state.clone());
+    if !didvan_zurvan::external_core() {
+        spawn_zurvan_autostart(state.clone());
+    }
     spawn_accounting_task(state.clone());
 
     spawn_notification_dispatcher(db.clone(), state.vault.clone(), events.clone());
