@@ -1,0 +1,48 @@
+# Cloudflare Worker ingress
+
+This feature requires matching builds from the `codex/worker-ingress` branches of [Gozar](https://github.com/l8PYGIT/gozar/tree/codex/worker-ingress) and [thehole](https://github.com/l8PYGIT/thehole/tree/codex/worker-ingress). The v0.2.0 release archives predate this feature.
+
+A client uses VLESS over WebSocket with TLS on port 443. The Worker accepts the upgrade and relays the connection to one fixed HTTPS origin. The origin authenticates the Worker before completing the WebSocket handshake. The core verifies the subscriber UUID, applies its existing access and traffic policy and opens the destination connection. The Worker carries traffic. It requires the origin for egress, access control and accounting.
+
+## Boundaries
+
+- Use this only within the scope of written authorization from Cloudflare. See the [service terms](https://www.cloudflare.com/terms/). Both Workers Free and Paid use this module. The account determines the plan. Check [request and CPU limits](https://developers.cloudflare.com/workers/platform/pricing/) against the expected connection rate before enabling a route.
+- TLS terminates at the Cloudflare edge. A second verified TLS connection protects the hop to the origin. Treat Cloudflare as a trusted intermediary that can see the VLESS credentials and any unencrypted application data. Do not log request headers, tokens or frames.
+- The Worker accepts one hostname and one simple path. It rejects browser Origin headers, subprotocols, early data, query parameters, redirects and ordinary HTTP. Clients must support WSS over HTTP/1.1. REALITY, Vision, raw TCP and native UDP are outside the scope of this transport.
+- Use one credential per traffic tier. Keep grants and ledgers enabled, keep your administrative listener private and enforce a destination policy on the core network. Deny loopback, private, link-local, metadata and management destinations for subscriber traffic. The isolated test deliberately allows only loopback. Rate-limit upgrades at the edge. An invalid UUID can consume an upgrade before the core rejects it.
+- A Worker credential with an enabled Worker binding does not inherit subsequent general inbounds. Explicitly attaching other inbounds or groups can still mix traffic under one counter. Retire affected credentials before deleting or repurposing an inbound.
+- The shared token covers one core process. Use separate processes for separate trust domains. The token authenticates a relay, never a customer. Restrict origin ingress to the authorized relay where possible and keep the origin outside the Worker route.
+
+## Configuration contract
+
+The supplied Wrangler configuration is disabled and has no route. Replace the example hostnames with two distinct names under your control. Use a valid origin certificate for the origin hostname. The public hostname must point to the Worker. Avoid wildcard routes that include the origin.
+
+| Field | Example or meaning |
+| --- | --- |
+| `PUBLIC_HOST` | `edge.example.invalid` in the Worker, client SNI, Host header and share address |
+| `ORIGIN_HOST` | `origin.example.invalid` for the upstream TLS connection |
+| `WS_PATH` | `/service` on both hops. One segment with 1 to 96 letters, digits, underscores or hyphens |
+| `ORIGIN_TOKEN` | Worker secret containing 32 random bytes encoded as exactly 64 hex characters |
+| `THEHOLE_WORKER_TOKEN` | Identical secret in the origin process environment, inherited from the controller if it launches the core |
+| `ENABLED` | Only the string `true` enables this relay |
+
+Use a secret store for both copies. Keep the token out of configuration files, subscription links and the panel database. Missing or malformed values prevent startup of the protected inbound. To rotate, disable the route, replace both values and restart the core before enabling the route. Disable the inbound and revoke the affected accounts to end access during incident response.
+
+In the Gozar inbound editor choose VLESS and **Cloudflare Worker (WSS)** under Transmission. Set **Worker Host** and **Worker Path** and configure the origin certificate and key file paths under TLS. Keep port 443, custom share address, explicit user assignment and HTTP/1.1. Disable Proxy Protocol, early data and insecure TLS. Provision a separate managed user for each offer. The public share uses standard `type=ws`. The server uses `type=worker-ws` and expects exactly one matching `X-Gozar-Worker` header. The API exposes only the transport type to provisioning keys.
+
+Each upgrade is handled by the [Workers WebSocket API](https://developers.cloudflare.com/workers/runtime-apis/websockets/). No Worker KV, Durable Objects, customer database or payment credentials are required. The application cannot disable the account's own platform limits. Keep an independent primary route for outages.
+
+## Local verification
+
+From this directory on Linux x86_64, provide the matching `didvan-server`, `zurvan` and Xray 26.12.22 executables in one directory. The script requires Python 3.11+, Requests, cryptography, iproute2 and unprivileged user and network namespaces. Install the runtime before isolating the test.
+
+```bash
+node --test tests/*.test.mjs
+runtime=$(mktemp -d)
+npm install --prefix "$runtime" --ignore-scripts --no-audit --no-fund @cloudflare/workerd-linux-64@1.20261217.1
+export WORKERD="$runtime/node_modules/@cloudflare/workerd-linux-64/bin/workerd"
+export BIN_DIR=/absolute/path/to/test-binaries
+unshare --user --map-root-user --net bash -c 'ip link set lo up && exec python3 -B tests/integration.py "$BIN_DIR" "$WORKERD"'
+```
+
+The test creates disposable certificates, accounts, a relay secret and a local echo destination. It checks generated links, authorization, exact directional byte counters, revocation and quota exhaustion. It makes no requests to a Cloudflare account. Edge routing, plan limits and mobile handover need separate field verification.

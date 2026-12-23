@@ -32,13 +32,89 @@ pub async fn list_inbounds(
         for item in &mut items {
             "{}".clone_into(&mut item.settings_json);
             "{}".clone_into(&mut item.tls_json);
-            "{}".clone_into(&mut item.transport_json);
+            let worker = serde_json::from_str::<serde_json::Value>(&item.transport_json)
+                .is_ok_and(|tr| tr["type"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("worker-ws")));
+            item.transport_json = if worker && auth.scope.as_deref() == Some("provisioning") {
+                r#"{"type":"worker-ws"}"#.to_owned()
+            } else {
+                "{}".to_owned()
+            };
         }
     }
     Ok(Json(items))
 }
 
+fn worker_host(host: &str) -> bool {
+    let Some((_, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    host.len() <= 253
+        && suffix.len() >= 2
+        && suffix.bytes().all(|c| c.is_ascii_lowercase())
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
+}
+
+fn validate_worker(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<(), ApiError> {
+    let bad = || {
+        ApiError::BadRequest(
+        "Worker requires scoped VLESS over TLS on 443, one path segment and matching public host, SNI and custom share address".into(),
+    )
+    };
+    let tls: serde_json::Value = serde_json::from_str(&req.tls_json).map_err(|_| bad())?;
+    let settings: serde_json::Value = serde_json::from_str(&req.settings_json).map_err(|_| bad())?;
+    if !settings.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Err(ApiError::BadRequest("Worker requires empty settings and explicit users".into()));
+    }
+    let host = req.share_host_override.as_deref().ok_or_else(bad)?;
+    let segment = tr["path"]
+        .as_str()
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or_else(bad)?;
+    if req.protocol != "vless"
+        || req.port != 443
+        || tr["type"] != "worker-ws"
+        || req.allow_all_users
+        || req.share_address_strategy != "custom"
+        || !worker_host(host)
+        || tr["host"] != host
+        || tls["server_name"] != host
+        || tls["security"] != "tls"
+        || tls["enabled"] != true
+        || tls["allow_insecure"] == true
+        || !tls["public_key"].is_null()
+        || !(1..=96).contains(&segment.len())
+        || !segment
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || tr.get("max_early_data").is_some()
+        || tr.get("early_data_header").is_some()
+        || tr["accept_proxy_protocol"] == true
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> {
+    let tr: serde_json::Value = serde_json::from_str(if req.transport_json.trim().is_empty() {
+        "{}"
+    } else {
+        &req.transport_json
+    })
+    .map_err(|_| ApiError::BadRequest("invalid transport JSON".into()))?;
+    if tr["type"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("worker-ws"))
+    {
+        validate_worker(req, &tr)?;
+    }
     if crate::sync::managed() && req.is_enabled {
         crate::sync::validate_managed(&req.protocol, &req.tls_json)?;
     }
@@ -841,4 +917,56 @@ pub async fn delete_inbound_group(
         .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn restrict_worker_ingress() {
+        let host = "edge.example.invalid";
+        let tr = serde_json::json!({"type": "worker-ws", "path": "/service", "host": host});
+        let mut req = UpsertInboundRequest {
+            protocol: "vless".into(),
+            share_address_strategy: "custom".into(),
+            share_host_override: Some(host.into()),
+            port: 443,
+            allow_all_users: false,
+            tls_json: serde_json::json!({"security": "tls", "enabled": true, "server_name":host})
+                .to_string(),
+            transport_json: tr.to_string(),
+            ..Default::default()
+        };
+        assert!(validate_worker(&req, &tr).is_ok());
+        req.settings_json = r#"{"uuid":"unscoped"}"#.to_owned();
+        assert!(validate_worker(&req, &tr).is_err());
+        req.settings_json = "{}".to_owned();
+        req.allow_all_users = true;
+        assert!(validate_worker(&req, &tr).is_err());
+        req.allow_all_users = false;
+        req.port = 80;
+        assert!(validate_worker(&req, &tr).is_err());
+        req.port = 443;
+        for (field, value) in [
+            ("path", serde_json::json!("/s?a=1")),
+            ("host", serde_json::json!("different.example.invalid")),
+            ("max_early_data", serde_json::json!(512)),
+        ] {
+            let mut changed = tr.clone();
+            changed[field] = value;
+            assert!(validate_worker(&req, &changed).is_err());
+        }
+        req.tls_json = "{}".to_owned();
+        assert!(validate_worker(&req, &tr).is_err());
+        for invalid in [
+            "localhost",
+            "127.0.0.1",
+            "localhost.",
+            "edge..test",
+            "user@example.test",
+        ] {
+            assert!(!worker_host(invalid));
+        }
+    }
 }

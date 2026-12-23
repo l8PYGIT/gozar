@@ -243,6 +243,7 @@ pub fn is_user_allowed_on_inbound(
         b.enabled
     } else {
         ib.allow_all_users
+            && !bindings.iter().any(|b| b.user_id == user_id && b.worker && b.enabled)
     }
 }
 
@@ -851,6 +852,14 @@ fn write_transport_section(out: &mut String, tr: &Value) {
             }
             if let Some(h) = json_str(tr, "host") {
                 let _ = writeln!(out, "host = \"{}\"", escape_toml(h));
+            }
+        }
+        "worker-ws" => {
+            let _ = writeln!(out, "[inbounds.transport]");
+            let _ = writeln!(out, "type = \"worker-ws\"");
+            for field in ["path", "host"] {
+                let value = json_str(tr, field).unwrap_or_default();
+                let _ = writeln!(out, "{field} = \"{}\"", escape_toml(value));
             }
         }
         "ws" => {

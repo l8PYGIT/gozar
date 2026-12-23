@@ -158,8 +158,10 @@ impl Database {
         &self,
     ) -> Result<Vec<didvan_shared::UserInboundBinding>, DbError> {
         let rows = sqlx::query(
-            "SELECT user_id, inbound_id, credential_kind, credential_enc, extra_json, enabled \
-             FROM user_inbounds",
+            "SELECT b.user_id, b.inbound_id, b.credential_kind, b.credential_enc, b.extra_json, b.enabled, \
+             CASE WHEN json_valid(i.transport_json) THEN \
+             COALESCE(lower(json_extract(i.transport_json, '$.type')) = 'worker-ws', 0) ELSE 0 END AS worker \
+             FROM user_inbounds b JOIN inbounds i ON i.id = b.inbound_id",
         )
         .fetch_all(self.pool())
         .await?;
@@ -169,6 +171,7 @@ impl Database {
             let inbound_str: String = row.try_get("inbound_id")?;
             let enabled_i: i64 = row.try_get("enabled")?;
             out.push(didvan_shared::UserInboundBinding {
+                worker: row.try_get("worker")?,
                 user_id: parse_uuid(&user_str)?,
                 inbound_id: parse_uuid(&inbound_str)?,
                 credential_kind: row.try_get("credential_kind")?,

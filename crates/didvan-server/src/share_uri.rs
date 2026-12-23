@@ -194,7 +194,7 @@ fn normalized_uri_network(tr: &Value) -> &'static str {
         .to_ascii_lowercase()
         .as_str()
     {
-        "ws" => "ws",
+        "ws" | "worker-ws" => "ws",
         "grpc" => "grpc",
         "http-upgrade" | "httpupgrade" => "httpupgrade",
         "xhttp" | "splithttp" => "xhttp",

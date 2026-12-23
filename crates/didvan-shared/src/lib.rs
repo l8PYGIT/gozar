@@ -447,6 +447,9 @@ impl Default for UpsertInboundRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UserInboundBinding {
+    #[serde(skip)]
+    #[ts(skip)]
+    pub worker: bool,
     pub user_id: Uuid,
     pub inbound_id: Uuid,
     pub credential_kind: String,

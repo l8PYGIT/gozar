@@ -68,6 +68,7 @@ const TRANSMISSIONS = [
   { value: "tcp", label: "RAW" },
   { value: "tcp-http", label: "TCP HTTP" },
   { value: "ws", label: "WebSocket" },
+  { value: "worker-ws", label: "Cloudflare Worker (WSS)" },
   { value: "http-upgrade", label: "HTTPUpgrade" },
   { value: "grpc", label: "gRPC" },
   { value: "xhttp", label: "XHTTP" },
@@ -819,7 +820,11 @@ export function InboundEditorModal({
     const trObj: Record<string, unknown> = { type: effectiveTransport };
     if (supportsTransport(protocol)) {
       if (proxyProtocol) trObj.accept_proxy_protocol = true;
-      if (effectiveTransport === "ws") {
+      if (effectiveTransport === "worker-ws") {
+        trObj.path = transportPath.trim();
+        trObj.host = shareHostOverride.trim();
+        tlsObj.server_name = shareHostOverride.trim();
+      } else if (effectiveTransport === "ws") {
         trObj.path = transportPath.trim() || "/";
         if (transportHost.trim()) trObj.host = transportHost.trim();
         if (wsEarlyDataHeader.trim()) trObj.early_data_header = wsEarlyDataHeader.trim();
@@ -877,7 +882,7 @@ export function InboundEditorModal({
       traffic_limit_bytes: flowBytes,
       traffic_reset_strategy: trafficReset,
       expire_at: expireDate ? new Date(`${expireDate}T23:59:59Z`).toISOString() : null,
-      settings_json: JSON.stringify(settings),
+      settings_json: effectiveTransport === "worker-ws" ? "{}" : JSON.stringify(settings),
       tls_json: JSON.stringify(tlsObj),
       transport_json: JSON.stringify(trObj),
       sniff_enabled: sniffEnabled,
@@ -989,6 +994,7 @@ export function InboundEditorModal({
 
   const handleProtocolChange = (nextProto: string) => {
     setProtocol(nextProto);
+    if (transport === "worker-ws") setTransport("tcp");
     if (nextProto === "vless") {
       setTransport("tcp");
       if (!clientUuid) setClientUuid(randomUuid());
@@ -1144,6 +1150,24 @@ export function InboundEditorModal({
       setErrorMsg("REALITY requires Private Key and Public Key. Generate keys on the Security tab.");
       switchTab("security");
       return;
+    }
+
+    if (transport === "worker-ws") {
+      if (parsedPort !== 443 || allowAllUsers || shareStrategy !== "custom") {
+        setErrorMsg("Workers require port 443, a custom share host and explicit user assignments.");
+        switchTab("basics");
+        return;
+      }
+      if (!shareHostOverride.trim() || !/^\/[A-Za-z0-9_-]{1,96}$/.test(transportPath.trim()) || proxyProtocol) {
+        setErrorMsg("Enter the Worker hostname and a path such as /service. Disable Proxy Protocol.");
+        switchTab("stream");
+        return;
+      }
+      if (security !== "tls" || allowInsecure || !certPath.trim() || !keyPath.trim()) {
+        setErrorMsg("Set TLS, verify the certificate and provide the origin certificate and key paths.");
+        switchTab("security");
+        return;
+      }
     }
 
     setSaving(true);
@@ -1494,7 +1518,12 @@ export function InboundEditorModal({
 
                     {activeTab === "protocol" && (
                       <>
-                        {protocol === "vless" && (
+                        {protocol === "vless" && transport === "worker-ws" && (
+                          <p className="text-sm text-muted-foreground">
+                            Assign each subscriber explicitly. Worker inbounds use standard VLESS without a default user or Vision.
+                          </p>
+                        )}
+                        {protocol === "vless" && transport !== "worker-ws" && (
                           <>
                             <FormRow
                               label="VLESS Encryption"
@@ -2123,11 +2152,48 @@ export function InboundEditorModal({
                                 value={transport}
                                 onValueChange={(v) => {
                                   setTransport(v);
+                                  if (v === "worker-ws") {
+                                    setPort("443");
+                                    setShareStrategy("custom");
+                                    setTransportPath("/service");
+                                    setAllowAllUsers(false);
+                                    setSecurity("tls");
+                                    setAllowInsecure(false);
+                                    setProxyProtocol(false);
+                                    setAlpn("http/1.1");
+                                    setSni(shareHostOverride.trim());
+                                  }
                                   setHttpObfuscation(v === "tcp-http");
                                 }}
-                                options={TRANSMISSIONS}
+                                options={TRANSMISSIONS.filter(
+                                  (option) => protocol === "vless" || option.value !== "worker-ws",
+                                )}
                               />
                             </FormRow>
+                            {transport === "worker-ws" && (
+                              <>
+                                <FormRow label="Worker Host">
+                                  <Input
+                                    value={shareHostOverride}
+                                    placeholder="edge.example.com"
+                                    onChange={(e) => {
+                                      setShareHostOverride(e.target.value);
+                                      setSni(e.target.value);
+                                    }}
+                                  />
+                                </FormRow>
+                                <FormRow label="Worker Path">
+                                  <Input
+                                    value={transportPath}
+                                    onChange={(e) => setTransportPath(e.target.value)}
+                                  />
+                                </FormRow>
+                                <p className="text-sm text-muted-foreground">
+                                  Configure the origin certificate and shared secret on the server.
+                                  Client SNI follows the Worker host.
+                                </p>
+                              </>
+                            )}
                             <FormRow label="Proxy Protocol">
                               <Switch
                                 checked={proxyProtocol}
@@ -2455,7 +2521,8 @@ export function InboundEditorModal({
                                 </FormRow>
                                 <FormRow label="SNI (Server Name)">
                                   <Input
-                                    value={sni}
+                                    value={transport === "worker-ws" ? shareHostOverride : sni}
+                                    readOnly={transport === "worker-ws"}
                                     onChange={(e) => setSni(e.target.value)}
                                     placeholder="proxy.example.com"
                                     className="font-mono"
@@ -2478,7 +2545,9 @@ export function InboundEditorModal({
                                 </FormRow>
                                 <FormRow
                                   label="Certificate Path"
-                                  hint="Leave blank to auto-generate a self-signed certificate."
+                                  hint={transport === "worker-ws"
+                                    ? "Use a trusted certificate for the origin hostname."
+                                    : "Leave blank to auto-generate a self-signed certificate."}
                                 >
                                   <Input
                                     value={certPath}
