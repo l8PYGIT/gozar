@@ -4,7 +4,10 @@ services:
     pull_policy: always
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:${GOZAR_HOST_PORT:-8443}:8443"
+    volumes:
+      - "${GOZAR_WORKER_CERTS_SRC:-gozar_worker_certs}:/run/gozar-worker"
+      - "${GOZAR_WORKER_CA_KEY_SRC:-gozar_worker_ca}:/run/gozar-worker-ca.key:ro"
     environment:
       DIDVAN_LISTEN: "0.0.0.0:8443"
       DIDVAN_DATABASE_URL: "${DIDVAN_DATABASE_URL:?required}"
@@ -27,3 +30,7 @@ services:
       interval: 15s
       timeout: 7s
       retries: 3
+
+volumes:
+  gozar_worker_certs:
+  gozar_worker_ca:

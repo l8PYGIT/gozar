@@ -8,7 +8,7 @@ runtime = "compose"
 port = 8443
 alias = "gozar"
 subdomain = "gozar"
-shared_network = false
+shared_network = true
 websocket = true
 
 [compose]
