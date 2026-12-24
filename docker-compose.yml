@@ -1,6 +1,6 @@
 services:
   edge:
-    image: ghcr.io/l8pygit/gozar:2dbc70dc3fb73b26143bff3baa0b77e86e2bdb9b
+    image: ghcr.io/l8pygit/gozar:7ace73495374c2b335bf1bdb68d95f6aaca8ac7f
     pull_policy: always
     restart: unless-stopped
     entrypoint: ["/usr/local/bin/edge.sh"]
