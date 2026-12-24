@@ -35,6 +35,15 @@ impl std::fmt::Debug for SecretVault {
 }
 
 impl SecretVault {
+    pub fn pair_token(&self, profile: &[u8; 32]) -> Result<String, VaultError> {
+        use hmac::{Hmac, Mac};
+        let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&self.key)
+            .map_err(|_| VaultError::KeyDerivation)?;
+        mac.update(b"gozar/xhttp-pair/v1");
+        mac.update(profile);
+        Ok(format!("{:x}", mac.finalize().into_bytes()))
+    }
+
     pub fn from_raw_key(key: [u8; KEY_LEN]) -> Self {
         Self { key }
     }

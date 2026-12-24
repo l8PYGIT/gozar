@@ -7,6 +7,7 @@ pub mod routes;
 pub mod share_uri;
 pub mod state;
 pub mod sync;
+mod split_pair;
 pub mod telemetry;
 pub mod wg;
 

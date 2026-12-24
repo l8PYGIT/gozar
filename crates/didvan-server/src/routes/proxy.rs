@@ -40,7 +40,11 @@ pub async fn list_inbounds(
                 });
             let split = crate::share_uri::is_split(&item.transport_json);
             item.transport_json = if split && auth.scope.as_deref() == Some("provisioning") {
-                r#"{"type":"xhttp","split_ip":true}"#.to_owned()
+                let mut marker = serde_json::json!({"type":"xhttp","split_ip":true});
+                if let Some(pair) = crate::split_pair::pair(item) {
+                    marker["upload_node_id"] = serde_json::json!(pair.upload);
+                }
+                marker.to_string()
             } else if worker && auth.scope.as_deref() == Some("provisioning") {
                 r#"{"type":"worker-ws"}"#.to_owned()
             } else {
@@ -168,7 +172,8 @@ fn validate_split(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<
         || [up, down]
             .iter()
             .any(|ip| ip.is_unspecified() || ip.is_multicast())
-        || req.listen != if up.is_ipv4() { "0.0.0.0" } else { "::" }
+        || !(req.listen == if up.is_ipv4() { "0.0.0.0" } else { "::" }
+            || (tr.get("node_pair").is_some() && req.listen.parse::<IpAddr>() == Ok(up)))
         || !dl.as_object().is_some_and(|o| {
             o.keys()
                 .all(|k| matches!(k.as_str(), "server" | "server_name"))
@@ -191,13 +196,17 @@ fn validate_split(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<
     crate::sync::validate_managed(&req.protocol, &req.tls_json)
 }
 
-fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> {
+async fn validate_managed_inbound(
+    state: &AppState,
+    req: &UpsertInboundRequest,
+) -> Result<(), ApiError> {
     let tr: serde_json::Value = serde_json::from_str(if req.transport_json.trim().is_empty() {
         "{}"
     } else {
         &req.transport_json
     })
     .map_err(|_| ApiError::BadRequest("invalid transport JSON".into()))?;
+    crate::split_pair::validate(state, &tr).await?;
     if tr.get("downloadSettings").is_some() || tr["extra"].get("downloadSettings").is_some() {
         return Err(ApiError::BadRequest(
             "Use download_settings on the inbound".into(),
@@ -218,13 +227,36 @@ fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> 
     Ok(())
 }
 
+async fn authorize_placement(
+    state: &AppState,
+    auth: &AuthContext,
+    id: Option<Uuid>,
+    transport: &str,
+) -> Result<(), ApiError> {
+    auth.require_role(AdminRole::Admin)?;
+    if auth.admin.role == AdminRole::SuperAdmin {
+        return Ok(());
+    }
+    let paired = serde_json::from_str::<serde_json::Value>(transport)
+        .is_ok_and(|tr| tr.get("node_pair").is_some());
+    if paired || (if let Some(id) = id {
+        state.db.get_inbound(id).await?.as_ref().is_some_and(|ib| crate::split_pair::pair(ib).is_some())
+    } else {
+        false
+    }) {
+        auth.require_role(AdminRole::SuperAdmin)?;
+    }
+    Ok(())
+}
+
 pub async fn create_inbound(
     State(state): State<AppState>,
     auth: AuthContext,
     Json(mut req): Json<UpsertInboundRequest>,
 ) -> Result<(StatusCode, Json<InboundRecord>), ApiError> {
-    auth.require_role(AdminRole::Admin)?;
-    validate_managed_inbound(&req)?;
+    let placement = state.config_lock.lock().await;
+    authorize_placement(&state, &auth, None, &req.transport_json).await?;
+    validate_managed_inbound(&state, &req).await?;
     if req.tag.trim().is_empty() || req.port == 0 {
         return Err(ApiError::BadRequest("tag and non-zero port are required".to_owned()));
     }
@@ -237,6 +269,7 @@ pub async fn create_inbound(
     ensure_inbound_tls_files(&mut req).await?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_inbound(node_id, &req).await?;
+    drop(placement);
     auto_sync_zurvan(
         &state,
         Some(auth.admin.id),
@@ -257,8 +290,9 @@ pub async fn update_inbound(
     Path(id): Path<Uuid>,
     Json(mut req): Json<UpsertInboundRequest>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::Admin)?;
-    validate_managed_inbound(&req)?;
+    let placement = state.config_lock.lock().await;
+    authorize_placement(&state, &auth, Some(id), &req.transport_json).await?;
+    validate_managed_inbound(&state, &req).await?;
     if req.is_enabled && state.db.has_port_conflict(req.port, Some(id)).await? {
         return Err(ApiError::Conflict(format!(
             "port {} is already assigned to another enabled inbound",
@@ -270,6 +304,7 @@ pub async fn update_inbound(
     if !updated {
         return Err(ApiError::NotFound("inbound not found".to_owned()));
     }
+    drop(placement);
     auto_sync_zurvan(
         &state,
         Some(auth.admin.id),
@@ -288,7 +323,7 @@ pub async fn preview_inbound(
     uri: Uri,
     Json(req): Json<UpsertInboundRequest>,
 ) -> Result<Json<InboundPreviewResponse>, ApiError> {
-    validate_managed_inbound(&req)?;
+    validate_managed_inbound(&state, &req).await?;
     let now = Utc::now();
     let sample_id = Uuid::nil();
     let temp_ib = InboundRecord {
@@ -487,10 +522,12 @@ pub async fn delete_inbound(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::Admin)?;
+    let placement = state.config_lock.lock().await;
+    authorize_placement(&state, &auth, Some(id), "{}").await?;
     if !state.db.delete_inbound(id).await? {
         return Err(ApiError::NotFound("inbound not found".to_owned()));
     }
+    drop(placement);
     auto_sync_zurvan(&state, Some(auth.admin.id), "Inbound deleted").await?;
     Ok(StatusCode::NO_CONTENT)
 }

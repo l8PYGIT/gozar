@@ -359,6 +359,7 @@ def run():
             req,
             soak,
             core_token,
+            bin_dir,
         )
     if duration and not remote_soak:
         trial = call("/users", dict(req, traffic_limit_bytes=0), 201)

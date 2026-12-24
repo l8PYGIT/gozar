@@ -140,7 +140,19 @@ export function useInboundTargets(open: boolean, id?: string) {
       )}
     </section>
   );
-  return { field, reset, apply, fa };
+  return { field, reset, apply, fa, items: fleet.items, writable: fleet.writable, refresh: fleet.refresh };
+}
+
+function pairLabel(raw: string, node: string, fa: boolean) {
+  try {
+    const pair = JSON.parse(raw)?.node_pair;
+    if (!pair) return "";
+    if (node === pair.upload) return fa ? "آپلود و سهمیه" : "Upload & Quota";
+    if (node === pair.download) return fa ? "دانلود" : "Download";
+    return fa ? "جفت دیگر" : "Other Pair";
+  } catch {
+    return "";
+  }
 }
 
 export function NodeAssignments({
@@ -256,11 +268,13 @@ export function NodeAssignments({
                   i.tag +
                   " · " +
                   i.port +
+                  (pairLabel(i.transport_json, node.id, fa) ? " · " + pairLabel(i.transport_json, node.id, fa) : "") +
                   (i.is_enabled ? "" : fa ? " · غیرفعال" : " · Disabled")
                 }
                 checked={changes[i.id] ?? data.inbound_ids.includes(i.id)}
                 disabled={
                   busy ||
+                  !!pairLabel(i.transport_json, node.id, fa) ||
                   node.is_local ||
                   !fleet.writable ||
                   (i.protocol !== "vless" && !data.inbound_ids.includes(i.id))
@@ -333,8 +347,8 @@ export function ClientTargets({
       <strong>{fa ? "تخصیص کاربر به نود" : "Client nodes"}</strong>
       <p>
         {fa
-          ? "بدون انتخاب، کاربر فقط روی نود محلی ساخته می‌شود. حجم محدود بین نودهای انتخابی تقسیم می‌شود."
-          : "Empty selects local only. Limited quota is split across selected nodes."}
+          ? "برای Split-IP دو نودی فقط نود آپلود را انتخاب کنید. پیش‌فرض سایر مسیرها نود محلی است. حجم محدود بین نودهای انتخابی تقسیم می‌شود."
+          : "Choose only the upload owner for a pair. Other routes default to local. Limited quota is split across selected nodes."}
       </p>
       {fleet.items.map((n) => (
         <Choice

@@ -10,7 +10,21 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 
-def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, token):
+def run(
+    xray,
+    core,
+    panel,
+    api,
+    base,
+    call,
+    start,
+    exact,
+    wait_for,
+    req,
+    soak,
+    token,
+    bin_dir,
+):
     subprocess.run(
         [
             "openssl",
@@ -199,6 +213,59 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
             {"server_name": "*"},
         ):
             call("/inbounds", dict(inbound, tls_json=json.dumps({**tls, **wrong})), 400)
+    paired = split and os.getenv("GOZAR_SPLIT_NODES") == "1"
+    remote = paired and os.getenv("GOZAR_SPLIT_REMOTE") == "1"
+    owner_api = "http://127.0.0.1:9090"
+    if paired:
+        import uuid
+
+        owner = next(n["id"] for n in call("/nodes") if n["is_local"])
+        node = call(
+            "/nodes",
+            dict(
+                name="downlink",
+                address="192.0.2.2",
+                api_port=9090,
+                tags=[],
+                country_code="ZZ",
+                lat=0,
+                lon=0,
+            ),
+            201,
+        )
+        if remote:
+            owner = call(
+                "/nodes",
+                dict(
+                    name="uplink",
+                    address="192.0.2.1",
+                    api_port=9090,
+                    tags=[],
+                    country_code="ZZ",
+                    lat=0,
+                    lon=0,
+                ),
+                201,
+            )["id"]
+        peer = node["id"]
+        pair = {"upload": owner, "download": peer}
+        for invalid in [
+            dict(pair, download=owner),
+            dict(pair, download=str(uuid.uuid4())),
+            {"upload": owner},
+        ]:
+            call(
+                "/inbounds",
+                dict(
+                    inbound,
+                    transport_json=json.dumps(dict(transport, node_pair=invalid)),
+                    tls_json=json.dumps(tls),
+                ),
+                400,
+            )
+        inbound.update(
+            listen=upload, transport_json=json.dumps(dict(transport, node_pair=pair))
+        )
     ib = call("/inbounds", dict(inbound, tls_json=json.dumps(tls)), 201)
     bot = call(
         "/system/api-keys", {"name": "orders-test", "scope": "provisioning"}, 201
@@ -216,9 +283,72 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
     )
     sub = base + "/sub/" + user["sub_token"]
 
+    if paired:
+        assert requests.get(sub, params={"format": "raw"}, timeout=3).status_code == 503
+
+        def start_edge(node_id, name, port):
+            agent_key = call(
+                "/system/api-keys",
+                {"name": "edge:" + node_id, "scope": "read_only"},
+                201,
+            )["raw_token"]
+            secret = uuid.uuid4().hex
+            url = f"http://127.0.0.1:{port}"
+            config = name + ".toml"
+            Path(config).write_text(
+                f'[api]\nsecret="{secret}"\nrest_listen="127.0.0.1:{port}"\n[[outbounds]]\ntag="direct"\ntype="direct"\n[route]\nfinal="direct"\n'
+            )
+            proc = start(
+                [core, "run", "-c", config],
+                THEHOLE_LEDGER=name + ".ledger",
+                THEHOLE_EXTRA_CA_FILE=str(Path("lab.crt").resolve()),
+            )
+            wait_for(lambda: requests.get(url + "/health", timeout=1).ok)
+            sync = start(
+                [bin_dir + "/didvan-agent"],
+                DIDVAN_CONTROLLER_URL=base,
+                DIDVAN_NODE_NAME=name,
+                DIDVAN_API_KEY=agent_key,
+                DIDVAN_ZURVAN_API_URL=url,
+                DIDVAN_ZURVAN_TOKEN=secret,
+                DIDVAN_ZURVAN_CONFIG=config,
+                DIDVAN_HEARTBEAT_SECS="5",
+            )
+            return url, secret, proc, sync
+
+        edge_api, edge_token, edge, agent = start_edge(peer, "downlink", 19090)
+        if remote:
+            wait_for(lambda: "xhttp-pair" in Path("downlink.toml").read_text())
+            assert (
+                requests.get(sub, params={"format": "raw"}, timeout=3).status_code
+                == 503
+            )
+            owner_api, token, up_core, up_agent = start_edge(owner, "uplink", 29090)
+        wait_for(lambda: requests.get(sub, params={"format": "raw"}, timeout=2).ok, 30)
+        import tomllib
+
+        downstream = tomllib.loads(Path("downlink.toml").read_text())
+        route = next(ib for ib in downstream["inbounds"] if ib["tag"] == "reality")
+        assert route["users"] == [] and route["transport"]["type"] == "xhttp-pair"
+        assert route["transport"]["role"] == "download"
+        pair_token = route["transport"]["token"]
+        assert len(pair_token) == 64 and pair_token not in listing.text
+        assignments = requests.get(
+            api + "/nodes/assignments",
+            headers={"Authorization": "Bearer " + bot},
+            timeout=3,
+        ).json()
+        assert [
+            r["node_id"] for r in assignments["nodes"] if ib["id"] in r["inbound_ids"]
+        ] == [owner]
+        call("/nodes/" + peer, None, 409, "DELETE")
+        print("PASS pair withheld until both independent cores confirmed policy")
+
     def profile(fmt):
         result = requests.get(sub, params={"format": fmt}, timeout=3)
         assert result.ok and keys["x25519_private"] not in result.text
+        if paired:
+            assert pair_token not in result.text
         if not split_tls:
             assert keys["x25519_public"] in result.text, fmt
         return result.text
@@ -244,6 +374,7 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
         assert json.loads(record["transport_json"]) == {
             "type": "xhttp",
             "split_ip": True,
+            **({"upload_node_id": owner} if paired else {}),
         }
         for fmt in ("clash", "singbox"):
             assert (
@@ -360,6 +491,42 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
             with socket.create_connection((download, 19443), timeout=4) as raw:
                 with ctx.wrap_socket(raw, server_hostname="localhost") as peer:
                     assert peer.selected_alpn_protocol() == "h2"
+        if paired and split_tls:
+            for address, method, code in [
+                (upload, "GET", "403"),
+                (download, "POST", "405"),
+                (download, "GET", "405"),
+            ]:
+                target = "[" + address + "]" if v6 else address
+                status = subprocess.check_output(
+                    [
+                        "curl",
+                        "-q",
+                        "--noproxy",
+                        "*",
+                        "--http2",
+                        "--max-time",
+                        "4",
+                        "--silent",
+                        "--show-error",
+                        "--cacert",
+                        "lab.crt",
+                        "--resolve",
+                        "localhost:19443:" + target,
+                        "-X",
+                        method,
+                        "-H",
+                        "x-thehole-pair: " + "a" * 64,
+                        "-o",
+                        "/dev/null",
+                        "-w",
+                        "%{http_code}",
+                        "https://localhost:19443/lab/invalid",
+                    ],
+                    text=True,
+                )
+                assert status == code, (method, status)
+            print("PASS wrong peer credential and invalid direction denied")
         commands = [[xray, "run", "-c", "split.json"]]
         commands.append([core, "run", "-c", "native.toml"])
         commands.append(
@@ -427,6 +594,12 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
                     sock.sendall(b"still-open")
                     assert exact(sock, 10) == b"still-open"
 
+            if paired and argv[-1] == "single.json":
+                must_reject(10808)
+                proc.terminate()
+                proc.wait(timeout=6)
+                print("PASS owner refuses unpaired client downloads")
+                continue
             for size in (512, 65535, 65536, 65537, 262144, 1048576):
                 transfer(size)
             with ThreadPoolExecutor(4) as pool:
@@ -438,7 +611,7 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
 
             def settled():
                 snap = requests.get(
-                    "http://127.0.0.1:9090/api/v1/stats/snapshot",
+                    owner_api + "/api/v1/stats/snapshot",
                     headers={"Authorization": "Bearer " + token},
                     timeout=2,
                 ).json()
@@ -454,9 +627,68 @@ def run(xray, core, panel, api, base, call, start, exact, wait_for, req, soak, t
                 )
 
             wait_for(settled, 5)
+            if paired:
+                snap = requests.get(
+                    edge_api + "/api/v1/stats/snapshot",
+                    headers={"Authorization": "Bearer " + edge_token},
+                    timeout=2,
+                ).json()
+                assert not snap["users"]
+                assert edge.poll() is None and agent.poll() is None
             if argv == commands[-1]:
                 current = connect(uri.username, port=10808)
+                if remote and os.getenv("GOZAR_SPLIT_OFFLINE") == "1":
+                    assert os.getenv("GOZAR_EDGE_LEASE_SECONDS", "18") == "18"
+                    panel.terminate()
+                    panel.wait(timeout=6)
+                    current.sendall(b"still-open")
+                    assert exact(current, 10) == b"still-open"
+                    transfer(65537)
+                    print("PASS both nodes still transfer after controller loss")
+                    current.settimeout(23)
+                    try:
+                        assert not current.recv(1)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    current.close()
+                    must_reject(10808)
+                    assert up_core.poll() is None and edge.poll() is None
+                    print("PASS lease expiry ends old and denies new sessions")
+                    proc.terminate()
+                    proc.wait(timeout=6)
+                    return
+                if remote:
+                    edge.kill()
+                    edge.wait(timeout=5)
+                    try:
+                        current.sendall(b"disconnected")
+                        assert not current.recv(12)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    current.close()
+                    must_reject(10808)
+                    assert up_core.poll() is None
+                    edge = start(
+                        [core, "run", "-c", "downlink.toml"],
+                        THEHOLE_LEDGER="downlink.ledger",
+                        THEHOLE_EXTRA_CA_FILE=str(Path("lab.crt").resolve()),
+                    )
+                    wait_for(lambda: requests.get(edge_api + "/health", timeout=1).ok)
+                    wait_for(
+                        lambda: (
+                            requests.get(sub, params={"format": "raw"}, timeout=2).ok
+                        ),
+                        20,
+                    )
+                    current = connect(uri.username, port=10808)
+                    print(
+                        "PASS download process loss closes session and a new connection recovers"
+                    )
                 call("/users/bulk", {"ids": [uri.username], "action": "disable"}, 204)
+                if remote:
+                    wait_for(
+                        lambda: user["id"] not in Path("uplink.toml").read_text(), 18
+                    )
                 try:
                     current.sendall(b"revoked")
                     assert not current.recv(7)

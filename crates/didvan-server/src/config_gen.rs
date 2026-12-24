@@ -252,6 +252,11 @@ pub fn matching_users<'a>(
     users: &'a [UserRecord],
     bindings: &[UserInboundBinding],
 ) -> Vec<&'a UserRecord> {
+    if serde_json::from_str::<Value>(&ib.transport_json)
+        .is_ok_and(|v| v["type"] == "xhttp-pair" && v["role"] == "download")
+    {
+        return Vec::new();
+    }
     users
         .iter()
         .filter(|u| {
@@ -578,8 +583,8 @@ fn write_inbound_section(
             proto,
             "hysteria2" | "hysteria1" | "tuic" | "any-tls" | "naive" | "masque"
         );
-        let needs_h2 =
-            json_str(&tr, "type").is_some_and(|t| matches!(t, "grpc" | "xhttp" | "splithttp"));
+        let needs_h2 = json_str(&tr, "type")
+            .is_some_and(|t| matches!(t, "grpc" | "xhttp" | "splithttp" | "xhttp-pair"));
         write_tls_section(out, &tls, force_tls, needs_h2);
     }
 
@@ -895,6 +900,37 @@ fn write_transport_section(out: &mut String, tr: &Value) {
             let _ = writeln!(out, "path = \"{}\"", escape_toml(path));
             if let Some(h) = json_str(tr, "host") {
                 let _ = writeln!(out, "host = \"{}\"", escape_toml(h));
+            }
+        }
+        "xhttp-pair" => {
+            let _ = writeln!(out, "[inbounds.transport]");
+            for k in ["type", "role", "path", "token"] {
+                let _ = writeln!(
+                    out,
+                    "{k} = \"{}\"",
+                    escape_toml(json_str(tr, k).unwrap_or_default())
+                );
+            }
+            if tr["role"] == "download" {
+                let peer = &tr["owner"];
+                let _ = writeln!(out, "[inbounds.transport.peer]");
+                let _ = writeln!(
+                    out,
+                    "server = {}\nserver_port = {}",
+                    peer["server"], peer["port"]
+                );
+                let _ = writeln!(
+                    out,
+                    "[inbounds.transport.peer.tls]\nenabled = true\nserver_name = {}\nalpn = [\"h2\"]",
+                    peer["server_name"]
+                );
+                if peer["public_key"].is_string() {
+                    let _ = writeln!(
+                        out,
+                        "[inbounds.transport.peer.tls.reality]\nenabled = true\npublic_key = {}\nshort_id = {}",
+                        peer["public_key"], peer["short_id"]
+                    );
+                }
             }
         }
         "xhttp" | "splithttp" => {

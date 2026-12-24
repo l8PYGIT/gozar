@@ -192,18 +192,6 @@ async fn bind_user(
     req: &CreateUserRequest,
     created: &mut UserRecord,
 ) -> Result<(), ApiError> {
-    state.db.ensure_local_node().await?;
-    if !req.node_ids.is_empty() {
-        if !crate::sync::managed() || auth.admin.role == AdminRole::Reseller {
-            return Err(ApiError::Forbidden(
-                "node assignment requires managed mode and administrative access".into(),
-            ));
-        }
-        let mut ids = req.node_ids.clone();
-        ids.sort_unstable();
-        ids.dedup();
-        state.db.allocate_user(created.id, &ids).await?;
-    }
     let mut effective = req.inbound_ids.clone();
     if !req.group_ids.is_empty() {
         state
@@ -212,6 +200,41 @@ async fn bind_user(
             .await?;
         effective.extend(state.db.list_inbound_ids_for_groups(&req.group_ids).await?);
         created.group_ids = state.db.list_user_group_ids(created.id).await?;
+    }
+    let local = state.db.ensure_local_node().await?;
+    let mut ids = req.node_ids.clone();
+    if !effective.is_empty() {
+        let routes = state.db.list_inbounds().await?;
+        let owners: Vec<Uuid> = routes
+            .iter()
+            .filter(|ib| effective.contains(&ib.id))
+            .filter_map(crate::split_pair::pair)
+            .map(|p| p.upload)
+            .collect();
+        if ids.is_empty() {
+            if owners.iter().any(|id| *id != local) {
+                if owners.len() != effective.len() {
+                    return Err(ApiError::BadRequest(
+                        "Select owner nodes explicitly for mixed Split-IP plans".into(),
+                    ));
+                }
+                ids = owners;
+            }
+        } else if owners.iter().any(|id| !ids.contains(id)) {
+            return Err(ApiError::BadRequest(
+                "Select the upload owner for every paired inbound".into(),
+            ));
+        }
+    }
+    if !ids.is_empty() {
+        if !crate::sync::managed() || auth.admin.role == AdminRole::Reseller {
+            return Err(ApiError::Forbidden(
+                "node assignment requires managed mode and administrative access".into(),
+            ));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        state.db.allocate_user(created.id, &ids).await?;
     }
     if !effective.is_empty() || !req.group_ids.is_empty() {
         let enc = state
@@ -736,6 +759,17 @@ pub async fn delete_node(
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::Admin)?;
     let _lock = state.config_lock.lock().await;
+    if state
+        .db
+        .list_inbounds()
+        .await?
+        .iter()
+        .any(|ib| crate::split_pair::pair(ib).is_some_and(|p| p.contains(id)))
+    {
+        return Err(ApiError::Conflict(
+            "Remove the Split-IP pairing before deleting this node".into(),
+        ));
+    }
     if !state.db.delete_node(id).await? {
         return Err(ApiError::NotFound(
             "node not found or local primary node cannot be deleted".to_owned(),
@@ -768,11 +802,18 @@ pub async fn node_assignments(
     let inbounds = state.db.list_inbounds().await?;
     let mut rows = Vec::new();
     for node in state.db.list_nodes().await? {
-        let ids = if node.is_local {
-            inbounds.iter().map(|ib| ib.id).collect()
+        let edges = if node.is_local {
+            Vec::new()
         } else {
             state.db.edge_inbounds(node.id).await?
         };
+        let ids: Vec<_> = inbounds
+            .iter()
+            .filter(|ib| {
+                crate::split_pair::select(ib, node.id, node.is_local || edges.contains(&ib.id))
+            })
+            .map(|ib| ib.id)
+            .collect();
         let enabled: Vec<_> = inbounds
             .iter()
             .filter(|ib| {
@@ -787,6 +828,11 @@ pub async fn node_assignments(
         };
         drop(lease);
         if auth.scope.as_deref() == Some("provisioning") {
+            let ids: Vec<_> = enabled
+                .iter()
+                .filter(|ib| crate::split_pair::pair(ib).is_none_or(|p| p.upload == node.id))
+                .map(|ib| ib.id)
+                .collect();
             rows.push(serde_json::json!({
                 "node_id": node.id, "name": node.name, "is_local": node.is_local,
                 "inbound_ids": ids, "status": status
@@ -828,9 +874,11 @@ pub async fn edit_assignments(
     for change in changes {
         if !seen.insert((change.node_id, change.inbound_id))
             || !nodes.iter().any(|n| !n.is_local && n.id == change.node_id)
-            || !inbounds
-                .iter()
-                .any(|ib| ib.id == change.inbound_id && (!change.enabled || ib.protocol == "vless"))
+            || !inbounds.iter().any(|ib| {
+                ib.id == change.inbound_id
+                    && crate::split_pair::pair(ib).is_none()
+                    && (!change.enabled || ib.protocol == "vless")
+            })
         {
             return Err(ApiError::BadRequest(
                 "Expected unique remote node and VLESS inbound pairs".into(),
@@ -863,7 +911,7 @@ pub async fn set_edge_inbounds(
     if ids.iter().any(|id| {
         !inbounds
             .iter()
-            .any(|i| i.id == *id && i.protocol == "vless")
+            .any(|i| i.id == *id && crate::split_pair::pair(i).is_none() && i.protocol == "vless")
     }) {
         return Err(ApiError::BadRequest(
             "managed edge requires VLESS inbounds".into(),

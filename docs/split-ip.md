@@ -1,38 +1,62 @@
 # XHTTP Split-IP
 
-A client opens upload and download HTTP/2 connections to two addresses. The XHTTP session ID joins them in one TheHole inbound. One VLESS identity, rate policy and quota cover both directions. Each connection carries normal bidirectional TLS, HTTP and TCP control traffic. This feature separates application payload paths. Its performance and availability depend on both network paths.
+The client sends application uploads and downloads over different HTTP/2 connections. TCP acknowledgements and TLS and HTTP control frames still travel in both directions. Choose one of two layouts.
 
-## Configure a pair
+| Layout | Client upload | Client download | Accounting |
+| --- | --- | --- | --- |
+| One server with two IPs | IP A | IP B on the same listener | One local session |
+| Two independent nodes | Upload core A | Download core B | One session and one ledger on A |
 
-1. Route two distinct IPs of the same family to the same TheHole process and inbound port. Listen on `0.0.0.0` for IPv4 or `::` for IPv6. Restrict ingress to the intended service addresses and port.
-2. In Gozar create a VLESS inbound, choose XHTTP, enable **Split-IP** and supply **Upload IP** and **Download IP**. Select `stream-up` for a continuous POST or `packet-up` for sequenced POSTs. Set one path such as `/lab`. Keep flow, encryption and decryption at `none`.
-3. Configure verified TLS with explicit certificate and key paths readable by the core and h2 first in ALPN, or configure REALITY with its normal key pair, destination, server names and short IDs. **Download SNI** defaults to the first server name. If different, include it in the certificate SANs or the REALITY server names as appropriate.
-4. Assign the inbound and the user to the serving node. In OstaVPN choose the single **Split-IP** entry in the plan or template. Existing node, inbound and subscription weights apply once to each accounted byte.
+## Set up the inbound
 
-The API uses `share_address_strategy = custom` and `share_host_override` for the upload address. The decoded `transport_json` for upload IP `192.0.2.10` can look like this.
+1. Install the matching Gozar, agent and TheHole builds on the controller and each serving node. Use two different addresses of one IP family and the same public port and HTTP path. Use `0.0.0.0` for IPv4 or `::` for IPv6. Restrict ingress to the intended service addresses and ports.
+2. In Gozar create a VLESS inbound, choose XHTTP, enable **Split-IP** and set **Upload IP** and **Download IP**. Select `stream-up` for a continuous POST or `packet-up` for sequenced POSTs. Use a single path such as `/lab` and keep flow, encryption and decryption at `none`.
+3. Configure verified TLS with explicit certificate and key paths and h2 first in ALPN, or configure REALITY with a valid key pair, destination, server names and short IDs. **Download SNI** defaults to the first server name. If different, include it in the appropriate certificate SANs or REALITY server names.
+4. For one server, leave **Two Separate Nodes** off. Route both IPs to one inbound in one process. Assign the inbound and the user to the serving node.
+5. For two servers, sign in as Super Admin, enable **Two Separate Nodes** and choose two different registered nodes for **Upload & Quota** and **Download Node**. Managed mode is required. This selection assigns the two roles automatically. The nodes page shows their roles. Use the inbound editor to change the pairing.
+6. Assign the subscription to the upload owner. In OstaVPN choose the single paired entry in the plan or template. For paired-only orders the provider can select owners automatically. For a mixed plan select the required owners explicitly. The existing node, inbound and subscription weights apply to the ledger on A. B receives no user roster or quota for this inbound. When changing ownership, plan the allocation of existing users separately. Editing a pair does not migrate outstanding quota or active sessions.
+
+## How the two nodes communicate
+
+```text
+Client  -- XHTTP POST -->  A  <-- destination socket -->  Internet
+Client  <-- XHTTP GET --   B  <-- response stream ----   A
+                           B  -- authenticated GET -->   A
+```
+
+B terminates the client download connection and opens an authenticated HTTP/2 connection to A's advertised upload IP and port. Allow B to reach this address. A accepts download requests with a valid pair credential and rejects direct client GET requests. B accepts download requests only. A matches the two streams by session ID, authorizes VLESS and opens the destination connection. The destination sees A's egress IP. The controller distributes policy and receives usage reports. Neither traffic leg goes through the controller when A and B are remote edges.
+
+The B-to-A connection uses the upload SNI and verified TLS or REALITY. TLS certificate and key paths must exist on both servers. In REALITY mode both nodes are trusted with the configured server identity. Protect both hosts, agent credentials, the controller master key, generated configurations and backups. Gozar derives a separate pair token for the current inbound configuration. Clients receive the public connection settings only. The inter-node link carries the full download volume and needs enough capacity. Its latency and availability affect the session.
+
+The API uses `share_address_strategy = custom` and `share_host_override` for the upload address. The decoded `transport_json` for upload IP `192.0.2.10` can look like this. Replace both UUIDs with real node IDs. Omit `node_pair` for one server.
 
 ```json
 {
   "type": "xhttp",
   "mode": "stream-up",
   "path": "/lab",
-  "download_settings": { "server": "192.0.2.11", "server_name": "service.example.org" }
+  "download_settings": { "server": "192.0.2.11", "server_name": "service.example.org" },
+  "node_pair": {
+    "upload": "b73e89fe-41ef-4b13-9ed2-2584418d029a",
+    "download": "a9c826a7-19d6-4dd1-90b6-245de7ed0589"
+  }
 }
 ```
 
 ## Delivery and failure handling
 
-- Use the portal's Xray Split-IP JSON or TheHole TOML. The Xray export contains only paired profiles. For multiple profiles select one object from the returned array before running the Xray CLI. Raw and Base64 VLESS links require a client that preserves `extra.downloadSettings`. Importers that discard it can silently lose the split.
-- Clash and sing-box exports omit split routes and return HTTP 406 for a split-only subscription. The provisioning API marks a pair with `split_ip` and omits the private server configuration.
-- On the stock [RustOps edge](../RUSTOPS.md#remote-edges) forward both public TCP endpoints on port 18443 to the same loopback listener at `127.0.0.1:18443`. Preserve the original TLS stream. Keep management ports private. Use a separate inbound with its own address pair and available port for each independent edge. Adapt the edge port mapping and readiness check if the port changes.
-- Both legs require the same live session registry. Independent load balancing across processes breaks pairing. Losing either leg requires a new session. Publish a second complete pair for failover. A single address pair does not migrate an open connection to another process.
+- Gozar publishes a two-node route after both cores confirm the current configuration and A has a valid grant for the user. The provisioning API returns `split_ip` and, for two nodes, `upload_node_id`. An unconfirmed pair is withheld from subscriptions. Health and lease updates are asynchronous.
+- Use the portal's Xray Split-IP JSON or TheHole TOML. For multiple Xray profiles select one object from the returned array before running the Xray CLI. Raw and Base64 VLESS links require a client that preserves `extra.downloadSettings`. Clash and sing-box exports omit split routes and return HTTP 406 for a split-only subscription.
+- On a stock [RustOps edge](../RUSTOPS.md#remote-edges) forward each public TCP endpoint on port 18443 to its serving host's loopback listener at `127.0.0.1:18443`. Preserve the original TLS stream and keep management ports private. Use wildcard binding inside the container. Adapt the edge mapping and readiness check if the port changes.
+- A and B are complementary roles. Losing either connection requires a new session. Publish a second complete pair for failover. Each pair requires its own available inbound port in Gozar. An established stream cannot migrate between processes.
 
 ## Isolated verification
 
-Build the debug server, agent and matching core first. Set `GOZAR_XRAY` and `CORE` to absolute executable paths. The lab uses Linux network namespaces, loopback, OpenSSL and Python 3.11+ with requests. Repeat with `export GOZAR_SPLIT_IPV6=1` to test two IPv6 loopback interface addresses.
+Build the debug server, agent and matching core first. Set `GOZAR_XRAY` and `CORE` to absolute executable paths. The lab uses Linux network namespaces, loopback, OpenSSL, curl with HTTP/2 and Python 3.11+ with requests. Leave both node flags unset for one server. Set only `GOZAR_SPLIT_NODES=1` for a local owner with a remote download edge. Use both flags for two remote agents and separate cores. Repeat with `export GOZAR_SPLIT_IPV6=1` for IPv6.
 
 ```bash
 export GOZAR_XRAY CORE
+export GOZAR_SPLIT_NODES=1 GOZAR_SPLIT_REMOTE=1
 for mode in stream-up packet-up; do
   for tls in "" 1; do
     GOZAR_SPLIT="$mode" GOZAR_SPLIT_TLS="$tls" unshare -Urn bash -ec '
@@ -43,4 +67,4 @@ for mode in stream-up packet-up; do
 done
 ```
 
-The lab checks single and dual addresses, invalid settings, an unavailable download endpoint, concurrent transfers, payload integrity, exact per-user accounting and revocation. Set `GOZAR_OSTA_LAB` and `GOZAR_OSTA_PYTHON` to the OstaVPN test checkout and its Python interpreter for sales integration. The TLS lab generates a temporary test CA. Keep its trust scoped to the lab.
+The lab checks invalid settings, policy confirmation, unavailable endpoints, concurrent transfers, payload integrity, exact per-user accounting and revocation. With two remote agents it also kills and restarts the download core and verifies reconnection. To test controller loss instead of download restart, set `GOZAR_SPLIT_OFFLINE=1` with both node flags and the default 18-second lab lease. The test verifies a new connection during the lease and denial after expiry. Set `GOZAR_OSTA_LAB` and `GOZAR_OSTA_PYTHON` to the OstaVPN checkout and its Python interpreter for sales integration. Keep the temporary test CA scoped to the lab.

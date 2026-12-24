@@ -95,16 +95,37 @@ pub fn managed() -> bool {
         || didvan_zurvan::external_core()
 }
 
+async fn node_inbounds(
+    state: &AppState,
+    node: Uuid,
+    local: Uuid,
+) -> Result<Vec<didvan_shared::InboundRecord>, ApiError> {
+    let mut inbounds = state.db.list_inbounds().await?;
+    let edges = if node == local {
+        Vec::new()
+    } else {
+        state.db.edge_inbounds(node).await?
+    };
+    inbounds.retain(|i| {
+        crate::split_pair::select(
+            i,
+            node,
+            node == local || (edges.contains(&i.id) && i.protocol == "vless"),
+        )
+    });
+    Ok(inbounds)
+}
+
 pub async fn policy(
     state: &AppState,
     node: Uuid,
     ledger: Uuid,
 ) -> Result<(didvan_shared::AgentSyncResponse, crate::state::Lease), ApiError> {
     let local = state.db.ensure_local_node().await?;
-    let mut inbounds = state.db.list_inbounds().await?;
-    if node != local {
-        let edges = state.db.edge_inbounds(node).await?;
-        inbounds.retain(|i| edges.contains(&i.id) && i.protocol == "vless");
+    let mut inbounds = node_inbounds(state, node, local).await?;
+    let logical = inbounds.clone();
+    for ib in inbounds.iter_mut().filter(|ib| ib.is_enabled) {
+        crate::split_pair::materialize(state, ib, node)?;
     }
     let allocations = state.db.allocations(node).await?;
     let rates = state.db.rates().await?;
@@ -191,7 +212,7 @@ pub async fn policy(
     };
     let lease = crate::state::Lease::new(
         &doc,
-        &inbounds,
+        &logical,
         std::time::Duration::from_secs(ttl.unsigned_abs()),
     );
     Ok((doc, lease))

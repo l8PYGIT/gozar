@@ -238,26 +238,36 @@ async fn visible_inbounds(
     state: &AppState,
     id: Uuid,
 ) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
-    let all = state.db.list_inbounds().await?;
+    let mut all = state.db.list_inbounds().await?;
     let assigned = state.db.user_nodes(id).await?;
+    let nodes = state.db.list_nodes().await?;
+    let local_live =
+        didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some();
+    all.retain(|ib| {
+        crate::split_pair::pair(ib).is_none_or(|pair| {
+            nodes.iter().any(|n| {
+                n.id == pair.download
+                    && if n.is_local {
+                        local_live
+                    } else {
+                        n.status == "online"
+                    }
+            }) && state
+                .applied
+                .get(&pair.download)
+                .is_some_and(|l| l.confirms(ib))
+        })
+    });
     let mut visible = Vec::new();
     let mut count = 0;
-    for node in state
-        .db
-        .list_nodes()
-        .await?
-        .into_iter()
-        .filter(|n| assigned.contains(&n.id))
-    {
+    for node in nodes.into_iter().filter(|n| assigned.contains(&n.id)) {
         let before = visible.len();
         if node.is_local {
             if !crate::sync::managed() {
                 visible.extend(all.iter().cloned());
                 count += 1;
                 continue;
-            } else if (didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some())
-                && let Some(lease) = state.applied.get(&node.id)
-            {
+            } else if local_live && let Some(lease) = state.applied.get(&node.id) {
                 visible.extend(all.iter().filter(|ib| lease.permits(id, ib)).cloned());
             }
         } else if node.status == "online" && !is_non_public_host(&node.address) {
@@ -265,7 +275,9 @@ async fn visible_inbounds(
             let Some(lease) = state.applied.get(&node.id) else {
                 continue;
             };
-            for ib in all.iter().filter(|i| ids.contains(&i.id) && lease.permits(id, i)) {
+            for ib in all.iter().filter(|i| {
+                crate::split_pair::select(i, node.id, ids.contains(&i.id)) && lease.permits(id, i)
+            }) {
                 let mut remote = ib.clone();
                 remote.tag = format!("{} · {}", node.name, ib.tag);
                 "custom".clone_into(&mut remote.share_address_strategy);

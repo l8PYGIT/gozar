@@ -403,7 +403,16 @@ export function InboundEditorModal({
   const [splitIp, setSplitIp] = useState(false);
   const [downloadIp, setDownloadIp] = useState("");
   const [downloadSni, setDownloadSni] = useState("");
-  const loadSplit = (value: unknown) => {
+  const [twoNodes, setTwoNodes] = useState(false);
+  const [uploadNode, setUploadNode] = useState("");
+  const [downloadNode, setDownloadNode] = useState("");
+  const paired = protocol === "vless" && transport === "xhttp" && splitIp && twoNodes;
+  const nodeOptions = targets.items.map((n) => ({ value: n.id, label: n.name + (n.is_local ? " · Local" : "") }));
+  const loadSplit = (value: unknown, pair?: unknown) => {
+    const roles = pair as Record<string, unknown> | undefined;
+    setTwoNodes(!!roles);
+    setUploadNode(typeof roles?.upload === "string" ? roles.upload : "");
+    setDownloadNode(typeof roles?.download === "string" ? roles.download : "");
     const dl = value as Record<string, unknown> | undefined;
     setSplitIp(!!dl);
     setDownloadIp(typeof dl?.server === "string" ? dl.server : "");
@@ -648,7 +657,7 @@ export function InboundEditorModal({
     setGrpcServiceName(typeof tr.service_name === "string" ? tr.service_name : "grpc");
     setGrpcAuthority(typeof tr.authority === "string" ? tr.authority : "");
     setGrpcMultiMode(Boolean(tr.multi_mode));
-    loadSplit(tr.download_settings);
+    loadSplit(tr.download_settings, tr.node_pair);
     setXhttpMode(typeof tr.mode === "string" ? tr.mode : "auto");
     setXhttpMaxPost(tr.sc_max_each_post_bytes ? String(tr.sc_max_each_post_bytes) : "");
     setMkcpSeed(typeof tr.seed === "string" ? tr.seed : "");
@@ -852,6 +861,7 @@ export function InboundEditorModal({
         if (transportHost.trim()) trObj.host = transportHost.trim();
         trObj.mode = xhttpMode;
         if (splitIp && protocol === "vless") {
+          if (paired) trObj.node_pair = { upload: uploadNode, download: downloadNode };
           trObj.download_settings = {
             server: downloadIp.trim(),
             ...(downloadSni.trim() && { server_name: downloadSni.trim() }),
@@ -964,6 +974,9 @@ export function InboundEditorModal({
     wsEarlyDataHeader,
     wsMaxEarlyData,
     splitIp,
+    paired,
+    uploadNode,
+    downloadNode,
     downloadIp,
     downloadSni,
     xhttpMode,
@@ -1177,13 +1190,18 @@ export function InboundEditorModal({
 
     if (protocol === "vless" && transport === "xhttp" && splitIp) {
       if (!downloadIp.trim() || !shareHostOverride.trim() || shareHostOverride.trim() === downloadIp.trim() || shareStrategy !== "custom") {
-        setErrorMsg("Enter distinct upload and download IPs on the same node.");
+        setErrorMsg("Enter distinct upload and download IP addresses.");
+        switchTab("stream");
+        return;
+      }
+      if (paired && (!uploadNode || !downloadNode || uploadNode === downloadNode)) {
+        setErrorMsg("Select two different nodes for upload and download.");
         switchTab("stream");
         return;
       }
       const expectedListen = shareHostOverride.includes(":") ? "::" : "0.0.0.0";
-      if ((listen.trim() || "0.0.0.0") !== expectedListen) {
-        setErrorMsg(`Both addresses must reach one listener. Set Listen to ${expectedListen}.`);
+      if ((listen.trim() || "0.0.0.0") !== expectedListen && !(paired && listen.trim() === shareHostOverride.trim())) {
+        setErrorMsg(`Set Listen to ${expectedListen}.`);
         switchTab("basics");
         return;
       }
@@ -1223,7 +1241,8 @@ export function InboundEditorModal({
       if (savedId) await proxyApi.updateInbound(savedId, builtPayload);
       else savedId = (await proxyApi.createInbound(builtPayload)).id;
       try {
-        if (protocol === "vless") await targets.apply(savedId);
+        if (paired) await targets.refresh();
+        else if (protocol === "vless") await targets.apply(savedId);
         toast.success(targets.fa ? "اینباند ذخیره شد" : "Inbound saved");
       } catch (failure) {
         toast.error((targets.fa ? "اینباند ذخیره شد ولی تخصیص انجام نشد. در نودها دوباره تلاش کنید. " : "Inbound saved. Retry assignment in Nodes. ") + String(failure), {duration:10000});
@@ -1302,7 +1321,7 @@ export function InboundEditorModal({
           if (typeof tr.path === "string") setTransportPath(tr.path);
           if (typeof tr.host === "string") setTransportHost(tr.host);
           if (typeof tr.service_name === "string") setGrpcServiceName(tr.service_name);
-          loadSplit(tr.download_settings);
+          loadSplit(tr.download_settings, tr.node_pair);
           if (typeof tr.mode === "string") setXhttpMode(tr.mode);
         }
         if (tls && typeof tls === "object") {
@@ -1559,7 +1578,7 @@ export function InboundEditorModal({
                         >
                           <Switch checked={allowAllUsers} onCheckedChange={setAllowAllUsers} />
                         </FormRow>
-                        {protocol === "vless" && targets.field}
+                        {protocol === "vless" && !paired && targets.field}
                       </>
                     )}
 
@@ -2318,7 +2337,37 @@ export function InboundEditorModal({
                                 )}
                                 {protocol === "vless" && splitIp && (
                                   <>
-                                    <p className="text-xs text-[#BDBDBD]">Both addresses must reach this listener on port {port}. Use Xray or TheHole. One quota covers both directions.</p>
+                                    <FormRow label={targets.fa ? "دو نود مستقل" : "Two Separate Nodes"}>
+                                      <Switch checked={twoNodes} disabled={!targets.writable || (!twoNodes && targets.items.length < 2)}
+                                        onCheckedChange={(enabled) => {
+                                          setTwoNodes(enabled);
+                                          if (enabled) {
+                                            targets.reset();
+                                            const first = targets.items.find((n) => n.is_local) ?? targets.items[0];
+                                            setUploadNode(first?.id ?? "");
+                                            setDownloadNode(targets.items.find((n) => n.id !== first?.id)?.id ?? "");
+                                          }
+                                        }} />
+                                    </FormRow>
+                                    {paired && (
+                                      <>
+                                        <FormRow label={targets.fa ? "نود آپلود و سهمیه" : "Upload & Quota"}>
+                                          <AppSelect value={uploadNode} onValueChange={(id) => {
+                                            if (id === downloadNode) setDownloadNode(uploadNode);
+                                            setUploadNode(id);
+                                          }} options={nodeOptions} />
+                                        </FormRow>
+                                        <FormRow label={targets.fa ? "نود دانلود" : "Download Node"}>
+                                          <AppSelect value={downloadNode} onValueChange={setDownloadNode}
+                                            options={nodeOptions.filter((o) => o.value !== uploadNode)} />
+                                        </FormRow>
+                                      </>
+                                    )}
+                                    <p className="text-xs text-[#BDBDBD]">
+                                      {paired
+                                        ? targets.fa ? `نود دانلود باید به IP آپلود روی پورت ${port} دسترسی داشته باشد. سهمیه فقط روی نود آپلود است.` : `Download must reach the upload IP on port ${port}. Assign users to the upload node only.`
+                                        : targets.fa ? `هر دو IP باید به یک اینباند روی پورت ${port} برسند. برای جفت مستقل، دو نود مدیریت‌شده لازم است.` : `Both addresses must reach this listener on port ${port}. Pairing requires two managed nodes.`}
+                                    </p>
                                     <FormRow label="Upload IP">
                                       <Input value={shareHostOverride} onChange={(e) => { setShareStrategy("custom"); setShareHostOverride(e.target.value); }} placeholder="192.0.2.10" className="font-mono" />
                                     </FormRow>

@@ -22,10 +22,19 @@ pub struct Lease {
 }
 
 impl Lease {
-    fn profile(ib: &didvan_shared::InboundRecord) -> [u8; 32] {
+    pub(crate) fn profile(ib: &didvan_shared::InboundRecord) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(ib.port.to_be_bytes());
+        if crate::split_pair::pair(ib).is_some() {
+            hash.update(ib.id.as_bytes());
+            hash.update(
+                ib.share_host_override
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+        }
         for value in [
             &ib.tag,
             &ib.protocol,
@@ -72,8 +81,15 @@ impl Lease {
     }
 
     pub fn matches_inbounds(&self, expected: &[&didvan_shared::InboundRecord]) -> bool {
-        self.active() && self.profiles.len() == expected.len()
-            && expected.iter().all(|ib| self.profiles.get(&ib.id) == Some(&Self::profile(ib)))
+        self.active()
+            && self.profiles.len() == expected.len()
+            && expected
+                .iter()
+                .all(|ib| self.profiles.get(&ib.id) == Some(&Self::profile(ib)))
+    }
+
+    pub fn confirms(&self, ib: &didvan_shared::InboundRecord) -> bool {
+        self.active() && ib.is_enabled && self.profiles.get(&ib.id) == Some(&Self::profile(ib))
     }
 
     pub fn permits(&self, user: Uuid, ib: &didvan_shared::InboundRecord) -> bool {
