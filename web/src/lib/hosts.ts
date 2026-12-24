@@ -18,6 +18,9 @@ export type Profile = {
   xhttp_mode?: string;
   extra?: string;
   random_user_agent?: boolean;
+  download_addresses?: string[];
+  download_sni?: string;
+  download_port?: number | null;
 };
 export type Host = {
   id: string;
@@ -58,16 +61,26 @@ export const hostQuery = {
 export function previewHost(userId: string) {
   return apiFetch<HostPreviewResponse>(`/hosts/preview/${encodeURIComponent(userId)}`);
 }
-export function standard(ib: InboundRecord) {
+export function isSplitInbound(ib?: InboundRecord): boolean {
+  if (!ib) return false;
   try {
     const t = JSON.parse(ib.transport_json || "{}");
-    return (
-      t?.type?.toLowerCase() !== "worker-ws" &&
-      !(t?.type === "xhttp" && t.download_settings)
-    );
+    return t?.type === "xhttp" && Boolean(t.download_settings);
   } catch {
     return false;
   }
+}
+export function isWorkerInbound(ib?: InboundRecord): boolean {
+  if (!ib) return false;
+  try {
+    const t = JSON.parse(ib.transport_json || "{}");
+    return typeof t?.type === "string" && t.type.toLowerCase() === "worker-ws";
+  } catch {
+    return false;
+  }
+}
+export function standard(_ib: InboundRecord) {
+  return true;
 }
 export function hostId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -101,5 +114,8 @@ export const createHost = (inbound_id: string | null): Host => ({
     xhttp_mode: "",
     extra: "",
     random_user_agent: false,
+    download_addresses: [],
+    download_sni: "",
+    download_port: null,
   },
 });

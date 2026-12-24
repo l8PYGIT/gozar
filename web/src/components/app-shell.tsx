@@ -66,7 +66,6 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   { id: "rates", path: "/traffic-rates", labelKey: "nav.rates", icon: Percent },
   { id: "nodes", path: "/nodes", labelKey: "nav.nodes", icon: Server },
-  { id: "cores", path: "/cores", labelKey: "nav.cores", icon: Cpu },
   {
     id: "inbounds",
     path: "/inbounds",

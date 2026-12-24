@@ -45,6 +45,9 @@ pub struct Profile {
     pub xhttp_mode: String,
     pub extra: String,
     pub random_user_agent: bool,
+    pub download_addresses: Vec<String>,
+    pub download_sni: String,
+    pub download_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

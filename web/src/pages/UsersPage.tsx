@@ -1389,6 +1389,45 @@ export function UsersPage() {
                 </a>
               </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                <ConfirmAction
+                  label={fleet.fa ? "ابطال لینک اشتراک" : "Revoke Sub Link"}
+                  description={
+                    fleet.fa
+                      ? `توکن اشتراک «${infoClient.username}» تغییر می‌کند و لینک قبلی دیگر کار نمی‌کند.`
+                      : `Rotate '${infoClient.username}' subscription token? The previous URL will stop working.`
+                  }
+                  run={async () => {
+                    await opsApi.bulkUserAction([infoClient.id], "revoke_sub");
+                    const refreshed = await refetch();
+                    const updated = refreshed.data?.find((item) => item.id === infoClient.id);
+                    if (updated) {
+                      void openInfoModal(updated);
+                    }
+                    toast.success(
+                      fleet.fa ? "لینک اشتراک جدید صادر شد" : "Subscription link rotated",
+                    );
+                  }}
+                />
+                <ConfirmAction
+                  label={fleet.fa ? "ریست حجم مصرفی" : "Reset Traffic"}
+                  description={
+                    fleet.fa
+                      ? `مصرف ثبت‌شدهٔ «${infoClient.username}» صفر می‌شود.`
+                      : `Reset recorded traffic usage for '${infoClient.username}' to zero?`
+                  }
+                  run={async () => {
+                    await opsApi.bulkUserAction([infoClient.id], "reset_traffic");
+                    const refreshed = await refetch();
+                    const updated = refreshed.data?.find((item) => item.id === infoClient.id);
+                    if (updated) {
+                      setInfoClient(updated);
+                    }
+                    toast.success(fleet.fa ? "حجم مصرفی ریست شد" : "Traffic usage reset");
+                  }}
+                />
+              </div>
+
               <CopyableField
                 label="Subscription URL"
                 value={`${baseOrigin}/sub/${infoClient.sub_token}`}

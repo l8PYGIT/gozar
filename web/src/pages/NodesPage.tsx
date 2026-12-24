@@ -1,12 +1,14 @@
+import { Dialog } from "@base-ui/react/dialog";
 import { NodeControls, useControls } from "@/components/node-controls";
 import { ConfirmAction } from "@/components/confirm-action";
 import { NodeAssignments, useFleet } from "@/components/fleet";
+import { CopyableField } from "@/components/ui/origin-inputs";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
 import createGlobe from "cobe";
-import { Activity, Globe2, MapPin, Pencil, Plus, Radar, Server } from "lucide-react";
-import { motion } from "motion/react";
+import { Activity, Globe2, KeyRound, MapPin, Pencil, Plus, Radar, Server, Terminal, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { CountryFlag, getCountryName } from "@/components/ui/country-flag";
@@ -18,8 +20,15 @@ import {
   Input,
 } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
-import { opsApi, apiFetch, type NodeProbeResult, type NodeRecord } from "@/lib/api";
-import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
+import {
+  api,
+  apiFetch,
+  opsApi,
+  systemApi,
+  type NodeProbeResult,
+  type NodeRecord,
+} from "@/lib/api";
+import { EASE_OUT, STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatBytes, formatLabel } from "@/lib/utils";
 
 const CITY_PRESETS: Array<{
@@ -74,7 +83,49 @@ export function NodesPage() {
   const [probes, setProbes] = useState<Record<string, NodeProbeResult>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
   const [probingAll, setProbingAll] = useState(false);
+  const [connectNode, setConnectNode] = useState<NodeRecord | null>(null);
+  const [issuedKey, setIssuedKey] = useState<string | null>(null);
+  const [issuingKey, setIssuingKey] = useState(false);
+  const [showLocalSessions, setShowLocalSessions] = useState(false);
+  const [killingSession, setKillingSession] = useState<number | null>(null);
+  const localSessions = useQuery({
+    queryKey: ["zurvan-connections"],
+    queryFn: api.zurvanConnections,
+    enabled: showLocalSessions,
+    refetchInterval: showLocalSessions ? 5_000 : false,
+  });
   const fa = fleet.fa;
+
+  const generateAgentKey = async (node: NodeRecord) => {
+    if (issuingKey) return;
+    setIssuingKey(true);
+    try {
+      const res = await systemApi.createApiKey(`edge:${node.id}`, "read_only");
+      setIssuedKey(res.raw_token);
+      toast.success(
+        fa
+          ? `کلید اختصاصی نود «${node.name}» ساخته شد (فقط یک بار نمایش داده می‌شود)`
+          : `Scoped key generated for '${node.name}' (shown once)`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to generate node key");
+    } finally {
+      setIssuingKey(false);
+    }
+  };
+
+  const killSession = async (id: number) => {
+    setKillingSession(id);
+    try {
+      await api.zurvanKillSession(id);
+      toast.success(fa ? "نشست بسته شد" : "Session terminated");
+      void localSessions.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to terminate session");
+    } finally {
+      setKillingSession(null);
+    }
+  };
 
   const probeOne = async (id: string) => {
     setProbingId(id);
@@ -587,6 +638,19 @@ export function NodesPage() {
                       <Radar size={14} className={probingId === n.id ? "animate-spin" : ""} />
                       {fa ? "پینگ" : "Ping"}
                     </Button>
+                    {fleet.superAdmin && !n.is_local && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setIssuedKey(null);
+                          setConnectNode(n);
+                        }}
+                      >
+                        <Terminal size={14} />
+                        {fa ? "اتصال Agent" : "Connect Agent"}
+                      </Button>
+                    )}
                     {fleet.admin && !n.is_local && (
                       <>
                         <Button
@@ -615,6 +679,81 @@ export function NodesPage() {
                     </p>
                   )}
                   <NodeControls node={n} tools={tools} />
+                  {n.is_local && (
+                    <div className="w-full space-y-2 border-t border-[#6E6E6E]/25 pt-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={showLocalSessions}
+                          onClick={() => setShowLocalSessions((v) => !v)}
+                        >
+                          <Activity size={13} />
+                          {fa ? "اتصالات زنده هسته محلی" : "Local Live Sessions"}
+                          {showLocalSessions && localSessions.data
+                            ? ` (${localSessions.data.length})`
+                            : ""}
+                        </Button>
+                      </div>
+                      <AnimatePresence initial={false}>
+                        {showLocalSessions && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: "auto" }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.16, ease: EASE_OUT }}
+                            className="overflow-hidden space-y-1.5"
+                          >
+                            {localSessions.isPending ? (
+                              <div className="rounded-lg bg-[#242424] px-3 py-2 text-[#FDFDFD]/60">
+                                {fa ? "در حال دریافت نشست‌ها..." : "Loading live sessions..."}
+                              </div>
+                            ) : !(localSessions.data?.length) ? (
+                              <div className="rounded-lg bg-[#242424] px-3 py-2 text-[#FDFDFD]/55">
+                                {fa ? "اتصال فعالی روی هسته محلی نیست." : "No active connections on local core."}
+                              </div>
+                            ) : (
+                              <div className="max-h-48 overflow-y-auto space-y-1">
+                                {localSessions.data.slice(0, 40).map((conn) => (
+                                  <div
+                                    key={conn.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#242424] px-3 py-1.5 border border-[#6E6E6E]/20"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                      <Badge tone="blue" className="font-mono">
+                                        {conn.inbound}
+                                      </Badge>
+                                      <span dir="ltr" className="font-mono text-[11px] text-[#FDFDFD]/85 truncate max-w-[14rem]">
+                                        {conn.destination}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 font-mono text-[11px]">
+                                      <span className="text-[#007BB5]">
+                                        ↓ {formatBytes(conn.download)}
+                                      </span>
+                                      <span className="text-[#F08700]">
+                                        ↑ {formatBytes(conn.upload)}
+                                      </span>
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        disabled={killingSession === conn.id}
+                                        onClick={() => void killSession(conn.id)}
+                                        title={fa ? "قطع نشست" : "Kill Session"}
+                                      >
+                                        <X size={13} />
+                                      </Button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
                   <NodeAssignments node={n} fleet={fleet} />
                 </div>
               );
@@ -651,6 +790,113 @@ export function NodesPage() {
           )}
         </Card>
       </motion.div>
+
+      {connectNode && (
+        <Dialog.Root
+          open
+          onOpenChange={(v) => {
+            if (!v) setConnectNode(null);
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/70" />
+            <Dialog.Popup className="fixed z-[110] top-1/2 left-1/2 w-[min(94vw,42rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-[#242424] text-[#FDFDFD] border border-[#6E6E6E]/40 shadow-2xl overflow-hidden">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="flex flex-col max-h-[88dvh]"
+              >
+                <div className="flex items-center justify-between px-5 py-4 border-b border-[#6E6E6E]/25 bg-[#161616]">
+                  <div>
+                    <Dialog.Title className="text-base font-semibold text-[#FDFDFD]">
+                      {fa
+                        ? `اتصال Agent به نود «${connectNode.name}»`
+                        : `Connect Agent To '${connectNode.name}'`}
+                    </Dialog.Title>
+                    <Dialog.Description className="text-xs text-[#FDFDFD]/65 mt-0.5">
+                      {fa
+                        ? "احراز هویت امن با کلید اختصاصی قفل‌شده روی همین نود، HTTPS اجباری و زنجیره لیز ۶۰ ثانیه‌ای."
+                        : "Authenticated via node-scoped read-only key, strict HTTPS, Ledger Pinning, and 60s Lease Chain."}
+                    </Dialog.Description>
+                  </div>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => setConnectNode(null)}
+                    aria-label={fa ? "بستن" : "Close"}
+                  >
+                    <X size={18} />
+                  </Button>
+                </div>
+
+                <div className="overflow-y-auto p-5 space-y-4 text-xs">
+                  <div className="rounded-xl border border-[#6E6E6E]/25 bg-[#161616] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-[#FDFDFD]">
+                          {fa ? "۱. ساخت کلید اختصاصی نود" : "1. Issue Scoped Node Key"}
+                        </div>
+                        <div className="text-[11px] text-[#FDFDFD]/60 font-mono mt-0.5">
+                          edge:{connectNode.id} · read_only
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={issuingKey}
+                        onClick={() => void generateAgentKey(connectNode)}
+                      >
+                        <KeyRound size={14} />
+                        {issuedKey
+                          ? fa
+                            ? "تولید کلید جدید"
+                            : "Regenerate Key"
+                          : fa
+                            ? "ساخت کلید اختصاصی"
+                            : "Generate Node Key"}
+                      </Button>
+                    </div>
+                    {issuedKey && (
+                      <CopyableField
+                        label="DIDVAN_API_KEY"
+                        value={issuedKey}
+                      />
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <CopyableField
+                      label={fa ? "۲. دستور اجرای مستقیم didvan-agent" : "2. Direct didvan-agent Command"}
+                      value={`DIDVAN_CONTROLLER_URL="${window.location.origin}" DIDVAN_NODE_NAME="${connectNode.name}" DIDVAN_API_KEY="${issuedKey ?? "<PASTE_NODE_API_KEY>"}" DIDVAN_ZURVAN_API_URL="http://127.0.0.1:${connectNode.api_port}" DIDVAN_ZURVAN_TOKEN="<32_CHAR_CORE_TOKEN>" didvan-agent`}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="font-semibold text-[#FDFDFD]">
+                      {fa ? "۳. متغیرهای محیطی Docker / Systemd" : "3. Docker / Systemd Environment"}
+                    </div>
+                    <pre
+                      dir="ltr"
+                      className="rounded-xl bg-[#161616] border border-[#6E6E6E]/25 p-3 font-mono text-[11px] text-[#FDFDFD]/90 overflow-x-auto select-all"
+                    >{`DIDVAN_CONTROLLER_URL=${window.location.origin}
+DIDVAN_NODE_NAME=${connectNode.name}
+DIDVAN_API_KEY=${issuedKey ?? "<PASTE_NODE_API_KEY>"}
+DIDVAN_ZURVAN_API_URL=http://127.0.0.1:${connectNode.api_port}
+DIDVAN_ZURVAN_TOKEN=<32_CHAR_CORE_TOKEN>
+DIDVAN_HEARTBEAT_SECS=15`}</pre>
+                  </div>
+                </div>
+
+                <div className="flex justify-end px-5 py-3 border-t border-[#6E6E6E]/25 bg-[#161616]">
+                  <Button size="sm" variant="secondary" onClick={() => setConnectNode(null)}>
+                    {fa ? "بستن" : "Done"}
+                  </Button>
+                </div>
+              </motion.div>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
     </motion.div>
   );
 }

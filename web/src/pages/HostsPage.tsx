@@ -44,6 +44,8 @@ import {
   createHost,
   hostId,
   hostQuery,
+  isSplitInbound,
+  isWorkerInbound,
   previewHost,
   standard,
   type Catalog,
@@ -138,8 +140,13 @@ function HostEditorDialog({
     setHost({ ...host, profile: { ...p, ...part } });
   const ib = inbounds.find((i) => i.id === host.inbound_id);
   const reality = isRealityInbound(ib);
+  const split = isSplitInbound(ib);
+  const worker = isWorkerInbound(ib);
   const transport = parseTransportType(ib);
   const [addresses, setAddresses] = useState(p.addresses.join(", "));
+  const [downloadAddresses, setDownloadAddresses] = useState(
+    (p.download_addresses ?? []).join(", "),
+  );
   const [sni, setSni] = useState(p.sni.join(", "));
   const [headers, setHeaders] = useState(p.http_hosts.join(", "));
   const [extraError, setExtraError] = useState<string | null>(null);
@@ -173,6 +180,9 @@ function HostEditorDialog({
         ...p,
         remark: p.remark.trim(),
         addresses: splitValues(addresses),
+        download_addresses: split ? splitValues(downloadAddresses) : [],
+        download_sni: split ? (p.download_sni ?? "").trim() : "",
+        download_port: split ? (p.download_port ?? null) : null,
         sni: splitValues(sni),
         http_hosts: splitValues(headers),
         security: reality ? "" : p.security,
@@ -321,7 +331,17 @@ function HostEditorDialog({
                   <div className="grid gap-3.5 sm:grid-cols-[1fr_8rem]">
                     <label className="space-y-1.5">
                       <span className="text-xs font-medium text-[#FDFDFD]/85">
-                        {fa ? "آدرس‌ها (دامنه یا IP، با ویرگول)" : "Addresses (Domain Or IP, Comma Separated)"}
+                        {split
+                          ? fa
+                            ? "آدرس‌های آپلود (Upload IP یا دامنه، با ویرگول)"
+                            : "Upload Addresses (IP Or Domain, Comma Separated)"
+                          : worker
+                            ? fa
+                              ? "آدرس‌های Worker یا Clean IP کلودفلر (با ویرگول)"
+                              : "Worker Hostnames Or Clean IPs (Comma Separated)"
+                            : fa
+                              ? "آدرس‌ها (دامنه یا IP، با ویرگول)"
+                              : "Addresses (Domain Or IP, Comma Separated)"}
                       </span>
                       <Input
                         required
@@ -329,7 +349,11 @@ function HostEditorDialog({
                         className="font-mono"
                         value={addresses}
                         onChange={(e) => setAddresses(e.target.value)}
-                        placeholder="edge1.example.com, 192.0.2.1"
+                        placeholder={
+                          worker
+                            ? "edge.example.com, 104.16.132.229"
+                            : "edge1.example.com, 192.0.2.1"
+                        }
                       />
                     </label>
                     <label className="space-y-1.5">
@@ -352,6 +376,77 @@ function HostEditorDialog({
                       />
                     </label>
                   </div>
+
+                  {split && (
+                    <div className="rounded-xl border border-[#007BB5]/45 bg-[#161616] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#FDFDFD]">
+                          {fa ? "تنظیمات مسیر دانلود Split-IP (اختیاری)" : "Split-IP Download Overrides (Optional)"}
+                        </span>
+                        <Badge tone="blue">Split-IP</Badge>
+                      </div>
+                      <p className="text-[11px] text-[#FDFDFD]/65">
+                        {fa
+                          ? "در صورت خالی گذاشتن، آدرس، SNI و پورت دانلود به‌طور خودکار از تنظیمات اینباند Split-IP به ارث می‌رسد."
+                          : "Leave blank to inherit Download IP, SNI, and port directly from the Split-IP inbound."}
+                      </p>
+                      <div className="grid gap-3 sm:grid-cols-[1fr_1fr_7rem]">
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[#FDFDFD]/80">
+                            {fa ? "آدرس‌های دانلود" : "Download Addresses"}
+                          </span>
+                          <Input
+                            dir="ltr"
+                            className="font-mono"
+                            value={downloadAddresses}
+                            onChange={(e) => setDownloadAddresses(e.target.value)}
+                            placeholder={inherited}
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[#FDFDFD]/80">
+                            {fa ? "SNI دانلود" : "Download SNI"}
+                          </span>
+                          <Input
+                            dir="ltr"
+                            className="font-mono"
+                            value={p.download_sni ?? ""}
+                            onChange={(e) => patch({ download_sni: e.target.value })}
+                            placeholder={inherited}
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[#FDFDFD]/80">
+                            {fa ? "پورت دانلود" : "Download Port"}
+                          </span>
+                          <Input
+                            type="number"
+                            dir="ltr"
+                            min={1}
+                            max={65535}
+                            className="font-mono"
+                            value={p.download_port ?? ""}
+                            onChange={(e) =>
+                              patch({
+                                download_port: e.target.value
+                                  ? Number(e.target.value)
+                                  : null,
+                              })
+                            }
+                            placeholder={String(p.port ?? ib?.port ?? "")}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {worker && (
+                    <div className="rounded-xl border border-[#6E6E6E]/30 bg-[#161616] px-3.5 py-2.5 text-xs text-[#FDFDFD]/75">
+                      {fa
+                        ? "برای Worker-WS می‌توانید Clean IP کلودفلر را در «آدرس‌ها» بگذارید و دامنهٔ Worker را در تب امنیت به‌عنوان SNI و HTTP Host تنظیم کنید."
+                        : "For Worker-WS, enter Cloudflare Clean IPs in Addresses and set your Worker hostname as SNI and HTTP Host in Security & Transport."}
+                    </div>
+                  )}
 
                   <div className="rounded-xl border border-[#6E6E6E]/25 bg-[#161616] p-3.5 space-y-2">
                     <div className="flex items-center justify-between text-xs">
@@ -972,6 +1067,28 @@ export function HostsPage() {
           </Button>
           <Button
             size="sm"
+            variant="secondary"
+            disabled={busy || !available.length || !catalog.data}
+            onClick={() => {
+              const base = createHost(filter === "all" ? available[0]?.id ?? null : filter);
+              start({
+                ...base,
+                profile: {
+                  ...base.profile,
+                  remark: fa
+                    ? "⚠️ اشتراک {USERNAME} ({STATUS}) — تمدید کنید"
+                    : "Notice · {USERNAME} ({STATUS}) · Renew",
+                  addresses: ["127.0.0.1"],
+                  statuses: ["expired", "limited", "disabled"],
+                },
+              });
+            }}
+          >
+            <Shield size={15} />
+            {fa ? "هاست پیام وضعیت" : "Status Notice Host"}
+          </Button>
+          <Button
+            size="sm"
             disabled={busy || !available.length || !catalog.data}
             onClick={() =>
               start(createHost(filter === "all" ? available[0]?.id ?? null : filter))
@@ -995,7 +1112,7 @@ export function HostsPage() {
           </div>
         </Card>
         <Card className="p-3.5 bg-[#161616]">
-          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "اینباندهای استاندارد" : "Standard Inbounds"}</div>
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "اینباندهای در دسترس" : "Eligible Inbounds"}</div>
           <div className="text-xl font-semibold font-mono tabular-nums mt-1">{available.length}</div>
         </Card>
         <Card className="p-3.5 bg-[#161616]">

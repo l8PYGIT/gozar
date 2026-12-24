@@ -24,13 +24,8 @@ pub fn valid_address(value: &str) -> bool {
             }))
 }
 
-fn supported(ib: &InboundRecord) -> bool {
-    !crate::share_uri::is_split(&ib.transport_json)
-        && !serde_json::from_str::<serde_json::Value>(&ib.transport_json).is_ok_and(|tr| {
-            tr["type"]
-                .as_str()
-                .is_some_and(|v| v.eq_ignore_ascii_case("worker-ws"))
-        })
+fn supported(_ib: &InboundRecord) -> bool {
+    true
 }
 
 use didvan_shared::SubscriptionProfile;
@@ -60,10 +55,12 @@ fn valid(p: &Profile) -> bool {
     !p.remark.trim().is_empty()
         && clean(&p.remark)
         && p.port != Some(0)
+        && p.download_port != Some(0)
         && !p.addresses.is_empty()
-        && [&p.addresses, &p.sni, &p.http_hosts]
+        && [&p.addresses, &p.sni, &p.http_hosts, &p.download_addresses]
             .iter()
             .all(|items| items.len() <= 64 && items.iter().all(|v| valid_address(v)))
+        && (p.download_sni.trim().is_empty() || valid_address(p.download_sni.trim()))
         && p.statuses.iter().all(|s| {
             matches!(
                 s.as_str(),
@@ -313,6 +310,17 @@ fn apply_with_address(
     }
     if !p.xhttp_mode.is_empty() {
         tr["mode"] = json!(p.xhttp_mode);
+    }
+    if tr.get("download_settings").is_some_and(Value::is_object) {
+        if let Some(dl_addr) = p.download_addresses.choose(&mut rng) {
+            tr["download_settings"]["server"] = json!(dl_addr);
+        }
+        if !p.download_sni.trim().is_empty() {
+            tr["download_settings"]["server_name"] = json!(p.download_sni.trim());
+        }
+        if let Some(dl_port) = p.download_port {
+            tr["download_settings"]["port"] = json!(dl_port);
+        }
     }
     if !p.extra.trim().is_empty()
         && let Ok(extra_val) = serde_json::from_str::<Value>(p.extra.trim())

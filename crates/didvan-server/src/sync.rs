@@ -101,18 +101,15 @@ async fn node_inbounds(
     local: Uuid,
 ) -> Result<Vec<didvan_shared::InboundRecord>, ApiError> {
     let mut inbounds = state.db.list_inbounds().await?;
-    let edges = if node == local {
-        Vec::new()
+    if node == local {
+        let excluded = state.db.local_excluded_inbounds().await?;
+        inbounds.retain(|i| crate::split_pair::select(i, node, !excluded.contains(&i.id)));
     } else {
-        state.db.edge_inbounds(node).await?
-    };
-    inbounds.retain(|i| {
-        crate::split_pair::select(
-            i,
-            node,
-            node == local || (edges.contains(&i.id) && i.protocol == "vless"),
-        )
-    });
+        let edges = state.db.edge_inbounds(node).await?;
+        inbounds.retain(|i| {
+            crate::split_pair::select(i, node, edges.contains(&i.id) && i.protocol == "vless")
+        });
+    }
     Ok(inbounds)
 }
 

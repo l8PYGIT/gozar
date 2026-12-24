@@ -655,6 +655,12 @@ export const proxyApi = {
     }),
 
   listSubscriptions: () => apiFetch<SubscriptionProfile[]>("/subscriptions"),
+  getSubSettings: () => apiFetch<SubSettings>("/subscriptions/settings"),
+  saveSubSettings: (req: SubSettings) =>
+    apiFetch<SubSettings>("/subscriptions/settings", {
+      method: "PUT",
+      body: JSON.stringify(req),
+    }),
   createSubscription: (req: {
     username: string;
     email?: string | null;
@@ -674,6 +680,15 @@ export const proxyApi = {
     return (await resp.json()) as PublicSubPortalData;
   },
 };
+
+export interface SubSettings {
+  profile_title: string;
+  support_url: string;
+  profile_web_page_url: string;
+  announce: string;
+  update_interval_hours: number;
+  shuffle_configs: boolean;
+}
 
 export interface UserRecord {
   id: string;

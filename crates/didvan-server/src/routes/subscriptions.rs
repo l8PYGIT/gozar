@@ -7,7 +7,8 @@ use chrono::Utc;
 use didvan_shared::{
     AdminRole, CreateSubscriptionRequest, PublicSubPortalData, ShareUriItem, SubscriptionProfile,
 };
-use serde::Deserialize;
+use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
@@ -19,6 +20,91 @@ use crate::sync::sync_user_live_remove;
 #[derive(Debug, Deserialize)]
 pub struct SubFormatQuery {
     pub format: Option<String>,
+}
+
+const SUB_SETTINGS_KEY: &str = "sub_settings";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SubSettings {
+    pub profile_title: String,
+    pub support_url: String,
+    pub profile_web_page_url: String,
+    pub announce: String,
+    pub update_interval_hours: u8,
+    pub shuffle_configs: bool,
+}
+
+impl Default for SubSettings {
+    fn default() -> Self {
+        Self {
+            profile_title: String::new(),
+            support_url: String::new(),
+            profile_web_page_url: String::new(),
+            announce: String::new(),
+            update_interval_hours: 12,
+            shuffle_configs: false,
+        }
+    }
+}
+
+pub async fn load_sub_settings(state: &AppState) -> SubSettings {
+    state
+        .db
+        .get_setting(SUB_SETTINGS_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<SubSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn valid_sub_url(url: &str, allow_tg: bool) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    trimmed.len() <= 256
+        && !trimmed.chars().any(char::is_control)
+        && (trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || (allow_tg && trimmed.starts_with("tg://")))
+}
+
+pub async fn get_sub_settings(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<SubSettings>, ApiError> {
+    auth.require_permission(&state, "subscriptions", false).await?;
+    Ok(Json(load_sub_settings(&state).await))
+}
+
+pub async fn save_sub_settings(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(mut req): Json<SubSettings>,
+) -> Result<Json<SubSettings>, ApiError> {
+    auth.require_permission(&state, "subscriptions", true).await?;
+    req.profile_title = req.profile_title.trim().to_owned();
+    req.support_url = req.support_url.trim().to_owned();
+    req.profile_web_page_url = req.profile_web_page_url.trim().to_owned();
+    req.announce = req.announce.trim().to_owned();
+    req.update_interval_hours = req.update_interval_hours.clamp(1, 168);
+    if req.profile_title.len() > 128
+        || req.profile_title.chars().any(char::is_control)
+        || req.announce.len() > 256
+        || req.announce.chars().any(char::is_control)
+        || !valid_sub_url(&req.support_url, true)
+        || !valid_sub_url(&req.profile_web_page_url, false)
+    {
+        return Err(ApiError::BadRequest(
+            "Invalid subscription branding settings or URL".into(),
+        ));
+    }
+    let encoded =
+        serde_json::to_string(&req).map_err(|e| ApiError::Internal(e.to_string()))?;
+    state.db.set_setting(SUB_SETTINGS_KEY, &encoded).await?;
+    Ok(Json(req))
 }
 
 const CLIENT_UA_MARKERS: &[&str] = &[
@@ -296,15 +382,24 @@ async fn visible_inbounds(
         })
     });
     let catalog = state.db.host_catalog().await?;
+    let local_excluded = state.db.local_excluded_inbounds().await?;
     let mut visible = Vec::new();
     let mut count = 0;
     for node in nodes.into_iter().filter(|n| assigned.contains(&n.id)) {
         let before = visible.len();
         if node.is_local {
+            let local_allowed = |ib: &didvan_shared::InboundRecord| {
+                crate::split_pair::pair(ib)
+                    .map_or(!local_excluded.contains(&ib.id), |p| p.upload == node.id)
+            };
             if !crate::sync::managed() {
-                visible.extend(all.iter().cloned());
+                visible.extend(all.iter().filter(|ib| local_allowed(ib)).cloned());
             } else if local_live && let Some(lease) = state.applied.get(&node.id) {
-                visible.extend(all.iter().filter(|ib| lease.permits(id, ib)).cloned());
+                visible.extend(
+                    all.iter()
+                        .filter(|ib| local_allowed(ib) && lease.permits(id, ib))
+                        .cloned(),
+                );
             }
         } else if node.status == "online" && !is_non_public_host(&node.address) {
             let ids = state.db.edge_inbounds(node.id).await?;
@@ -312,7 +407,8 @@ async fn visible_inbounds(
                 continue;
             };
             for ib in all.iter().filter(|i| {
-                crate::split_pair::select(i, node.id, ids.contains(&i.id)) && lease.permits(id, i)
+                crate::split_pair::pair(i).map_or(ids.contains(&i.id), |p| p.upload == node.id)
+                    && lease.permits(id, i)
             }) {
                 let mut remote = ib.clone();
                 remote.tag = format!("{} · {}", node.name, ib.tag);
@@ -493,7 +589,9 @@ fn build_sub_response(
     content_type: &str,
     body: String,
     interval: u8,
+    settings: &SubSettings,
 ) -> Response {
+    use base64::Engine;
     let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
     let userinfo = format!(
         "upload=0; download={}; total={}; expire={expire_ts}",
@@ -512,6 +610,34 @@ fn build_sub_response(
         "profile-update-interval",
         HeaderValue::from(u16::from(interval)),
     );
+    if !settings.profile_title.is_empty() {
+        let b64 = format!(
+            "base64:{}",
+            base64::engine::general_purpose::STANDARD.encode(settings.profile_title.as_bytes())
+        );
+        if let Ok(val) = HeaderValue::from_str(&b64) {
+            resp.headers_mut().insert("profile-title", val);
+        }
+    }
+    if !settings.support_url.is_empty()
+        && let Ok(val) = HeaderValue::from_str(&settings.support_url)
+    {
+        resp.headers_mut().insert("support-url", val);
+    }
+    if !settings.profile_web_page_url.is_empty()
+        && let Ok(val) = HeaderValue::from_str(&settings.profile_web_page_url)
+    {
+        resp.headers_mut().insert("profile-web-page-url", val);
+    }
+    if !settings.announce.is_empty() {
+        let b64 = format!(
+            "base64:{}",
+            base64::engine::general_purpose::STANDARD.encode(settings.announce.as_bytes())
+        );
+        if let Ok(val) = HeaderValue::from_str(&b64) {
+            resp.headers_mut().insert("announce", val);
+        }
+    }
     resp
 }
 
@@ -572,19 +698,29 @@ pub async fn public_sub_endpoint(
     {
         return Ok((StatusCode::NOT_ACCEPTABLE, "No Split-IP routes").into_response());
     }
+    let sub_settings = load_sub_settings(&state).await;
     if let Some(t) = &template {
         inbounds.sort_by_key(|ib| ib.sub_sort_order);
         t.prepare(&mut inbounds, &sub.username);
     }
+    if sub_settings.shuffle_configs && inbounds.len() > 1 {
+        let mut rng = rand::thread_rng();
+        inbounds.shuffle(&mut rng);
+        for (idx, ib) in inbounds.iter_mut().enumerate() {
+            ib.sub_sort_order = i32::try_from(idx).unwrap_or(i32::MAX);
+        }
+    }
     let (content_type, raw_body) = render_payload(format, &host, &sub, &inbounds, &bindings);
     super::devices::record(&state, sub.id, &headers, format).await?;
-    let interval = template.as_ref().map_or(12, |t| t.interval);
+    let interval = template
+        .as_ref()
+        .map_or(sub_settings.update_interval_hours, |t| t.interval);
     let body = if let Some(t) = template {
         t.render(raw_body)?
     } else {
         raw_body
     };
-    Ok(build_sub_response(&sub, content_type, body, interval))
+    Ok(build_sub_response(&sub, content_type, body, interval, &sub_settings))
 }
 
 #[cfg(test)]

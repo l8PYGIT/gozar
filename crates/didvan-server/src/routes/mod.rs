@@ -131,6 +131,10 @@ pub fn api_router() -> Router<AppState> {
             "/subscriptions",
             get(subscriptions::list_subscriptions).post(subscriptions::create_subscription),
         )
+        .route(
+            "/subscriptions/settings",
+            get(subscriptions::get_sub_settings).put(subscriptions::save_sub_settings),
+        )
         .route("/subscriptions/{id}", delete(subscriptions::delete_subscription))
         .route("/subscriptions/{id}/activity", get(devices::activity).put(devices::update))
         .route(

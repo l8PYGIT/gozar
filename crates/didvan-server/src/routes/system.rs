@@ -97,6 +97,8 @@ pub async fn create_backup(
     let core_profiles = state.db.cores().await?;
     let access_profiles = state.db.access_profiles().await?;
     let client_templates = super::templates::read(&state).await.unwrap_or_default();
+    let local_excluded_inbounds = state.db.local_excluded_inbounds().await?;
+    let sub_settings = super::subscriptions::load_sub_settings(&state).await;
 
     let bundle = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -112,6 +114,8 @@ pub async fn create_backup(
         "core_profiles": core_profiles,
         "access_profiles": access_profiles,
         "client_templates": client_templates,
+        "local_excluded_inbounds": local_excluded_inbounds,
+        "sub_settings": sub_settings,
     });
     let plain = serde_json::to_string(&bundle).map_err(|e| ApiError::Internal(e.to_string()))?;
     let encrypted_payload = state
@@ -1036,6 +1040,22 @@ pub async fn restore_backup(
         && let Ok(encoded) = serde_json::to_string(&tpls)
     {
         let _ = state.db.set_setting("client_templates", &encoded).await;
+    }
+    if let Some(items) = parsed.get("local_excluded_inbounds").and_then(Value::as_array) {
+        let remapped: Vec<Uuid> = items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|old_id| remap.get(old_id).copied())
+            .collect();
+        if !remapped.is_empty() {
+            let _ = state.db.set_local_excluded_inbounds(&remapped).await;
+        }
+    }
+    if let Some(raw_sub) = parsed.get("sub_settings")
+        && let Ok(sub_cfg) = serde_json::from_value::<super::subscriptions::SubSettings>(raw_sub.clone())
+        && let Ok(encoded) = serde_json::to_string(&sub_cfg)
+    {
+        let _ = state.db.set_setting("sub_settings", &encoded).await;
     }
     drop(guard);
     if let Some(items) = parsed.get("presets").and_then(Value::as_array) {

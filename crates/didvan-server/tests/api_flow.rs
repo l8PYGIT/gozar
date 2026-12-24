@@ -1185,3 +1185,211 @@ async fn pasarguard_parity_preview_rbac_bulk_probe_and_backup()
     assert!(backup["encrypted_payload"].as_str().is_some_and(|s| !s.is_empty()));
     Ok(())
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn local_node_assignment_split_ip_hosts_and_sub_branding()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let app = test_app().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let call = async |method: Method,
+                      path: &str,
+                      data: Value,
+                      status: StatusCode|
+           -> Result<Value, Box<dyn std::error::Error>> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/api/v1/{path}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &login.csrf_token)
+                    .body(Body::from(data.to_string()))?,
+            )
+            .await?;
+        let actual = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(actual, status, "{path}: {}", String::from_utf8_lossy(&body));
+        Ok(if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body)?
+        })
+    };
+
+    let inbound = call(
+        Method::POST,
+        "inbounds",
+        json!({
+            "tag": "split-host-test",
+            "remark": "Split Test",
+            "protocol": "vless",
+            "listen": "0.0.0.0",
+            "port": 18443,
+            "sniff_enabled": false,
+            "is_enabled": true,
+            "allow_all_users": true,
+            "share_address_strategy": "custom",
+            "share_host_override": "198.51.100.10",
+            "settings_json": "{\"encryption\":\"none\",\"decryption\":\"none\"}",
+            "tls_json": json!({
+                "security": "tls",
+                "enabled": true,
+                "certificate_path": "/tmp/cert.pem",
+                "key_path": "/tmp/key.pem",
+                "server_names": ["www.microsoft.com"],
+                "alpn": ["h2"],
+                "fingerprint": "chrome"
+            }).to_string(),
+            "transport_json": json!({
+                "type": "xhttp",
+                "path": "/splitpath",
+                "mode": "stream-up",
+                "download_settings": {
+                    "server": "198.51.100.20",
+                    "server_name": "www.microsoft.com"
+                }
+            }).to_string()
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let inbound_id = inbound["id"].as_str().ok_or("missing split id")?;
+    let user = call(
+        Method::POST,
+        "users",
+        json!({"username":"splituser","traffic_limit_bytes":0,"ip_limit":0,"reset_strategy":"no_reset","inbound_ids":[inbound_id]}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let token = user["sub_token"].as_str().ok_or("missing token")?;
+
+    let initial_assignments =
+        call(Method::GET, "nodes/assignments", Value::Null, StatusCode::OK).await?;
+    let local_id = initial_assignments["nodes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|n| n["is_local"] == true))
+        .and_then(|n| n["node_id"].as_str())
+        .ok_or("missing local node id")?
+        .to_owned();
+
+    call(
+        Method::PATCH,
+        "nodes/assignments",
+        json!([{"node_id": local_id, "inbound_id": inbound_id, "enabled": false}]),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let assignments = call(Method::GET, "nodes/assignments", Value::Null, StatusCode::OK).await?;
+    let local_row = assignments["nodes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|n| n["is_local"] == true))
+        .ok_or("missing local row")?;
+    assert!(
+        !local_row["inbound_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|v| v == inbound_id))
+    );
+    call(
+        Method::PATCH,
+        "nodes/assignments",
+        json!([{"node_id": local_id, "inbound_id": inbound_id, "enabled": true}]),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+
+    let host_id = uuid::Uuid::new_v4();
+    let catalog = call(Method::GET, "hosts", Value::Null, StatusCode::OK).await?;
+    call(
+        Method::PUT,
+        "hosts",
+        json!({
+            "version": catalog["version"],
+            "hosts": [{
+                "id": host_id,
+                "inbound_id": inbound_id,
+                "legacy_node_id": null,
+                "profile": {
+                    "remark": "Split Custom · {USERNAME}",
+                    "addresses": ["203.0.113.10"],
+                    "port": 20443,
+                    "download_addresses": ["203.0.113.20"],
+                    "download_sni": "cdn.example.com",
+                    "download_port": 24443
+                }
+            }]
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    call(
+        Method::PUT,
+        "subscriptions/settings",
+        json!({
+            "profile_title": "گذر VIP",
+            "support_url": "https://t.me/gozar_support",
+            "profile_web_page_url": "https://gozar.example",
+            "announce": "خوش آمدید",
+            "update_interval_hours": 6,
+            "shuffle_configs": true
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let xray_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}?format=xray"))
+                .header(header::HOST, "panel.example")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(xray_resp.status(), StatusCode::OK);
+    assert!(
+        xray_resp
+            .headers()
+            .get("profile-title")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("base64:"))
+    );
+    assert_eq!(
+        xray_resp
+            .headers()
+            .get("support-url")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://t.me/gozar_support")
+    );
+    assert_eq!(
+        xray_resp
+            .headers()
+            .get("profile-update-interval")
+            .and_then(|v| v.to_str().ok()),
+        Some("6")
+    );
+    let xray_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(xray_resp.into_body(), usize::MAX).await?,
+    )?;
+    assert_eq!(xray_body["remarks"], "Split Custom · splituser");
+    assert_eq!(xray_body["outbounds"][0]["settings"]["address"], "203.0.113.10");
+    assert_eq!(xray_body["outbounds"][0]["settings"]["port"], 20443);
+    assert_eq!(
+        xray_body["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"]["address"],
+        "203.0.113.20"
+    );
+    assert_eq!(
+        xray_body["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"]["port"],
+        24443
+    );
+    assert_eq!(
+        xray_body["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"]["tlsSettings"]["serverName"],
+        "cdn.example.com"
+    );
+    Ok(())
+}

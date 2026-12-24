@@ -392,7 +392,13 @@ fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
     let dl = &tr["download_settings"];
     let mut down = endpoint(json_str(dl, "server_name").unwrap_or(&primary));
     down["address"] = dl["server"].clone();
-    down["port"] = json!(port);
+    let dl_port = dl
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(port);
+    down["port"] = json!(dl_port);
     let mut stream = endpoint(&primary);
     let x = &mut stream["xhttpSettings"];
     x["mode"] = tr["mode"].clone();

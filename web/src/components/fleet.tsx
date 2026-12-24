@@ -111,34 +111,31 @@ export function useInboundTargets(open: boolean, id?: string) {
       })),
     );
   const field = !fleet.admin ? null : (
-    <section className="space-y-1 rounded-lg bg-[#161616] p-3 text-xs">
-      <strong>{fa ? "نودهای مقصد" : "Target nodes"}</strong>
-      <p>
+    <section className="space-y-1.5 rounded-lg bg-[#161616] p-3 text-xs border border-[#6E6E6E]/25">
+      <strong className="text-[#FDFDFD]">{fa ? "نودهای مقصد" : "Target Nodes"}</strong>
+      <p className="text-[#FDFDFD]/65">
         {fa
-          ? "هستهٔ محلی همیشه شامل این ورودی است. دسترسی هر کاربر جداگانه تعیین می‌شود."
-          : "Always included locally. Assign user access separately."}
+          ? "انتخاب کنید این ورودی روی کدام نودها (از جمله نود محلی) اجرا شود. دسترسی کاربران جداگانه تعیین می‌شود."
+          : "Select which nodes (including the local node) run this listener. User access is assigned separately."}
       </p>
       {fleet.error ? (
         <InlineAlert message={fleet.error.message} />
-      ) : !fleet.remote.length ? (
-        <p>
-          {fa
-            ? "برای انتخاب مقصد دیگر، ابتدا نود را ثبت کنید."
-            : "Register a remote node to add a target."}
-        </p>
       ) : (
-        fleet.remote.map((n) => (
-          <Choice
-            key={n.id}
-            label={n.name}
-            disabled={!fleet.writable}
-            checked={
-              changes[n.id] ??
-              (!!id && !!fleet.row(n.id)?.inbound_ids.includes(id))
-            }
-            change={(value) => set({ ...changes, [n.id]: value })}
-          />
-        ))
+        fleet.items.map((n) => {
+          const initialChecked = id
+            ? Boolean(fleet.row(n.id)?.inbound_ids.includes(id))
+            : n.is_local;
+          const canEdit = n.is_local ? fleet.superAdmin : fleet.writable;
+          return (
+            <Choice
+              key={n.id}
+              label={n.name + (n.is_local ? (fa ? " · محلی" : " · Local") : "")}
+              disabled={!canEdit}
+              checked={changes[n.id] ?? initialChecked}
+              change={(value) => set({ ...changes, [n.id]: value })}
+            />
+          );
+        })
       )}
     </section>
   );
@@ -242,21 +239,25 @@ export function NodeAssignments({
       </div>
       {open && (
         <>
-          <p>
+          <p className="text-[#FDFDFD]/70">
             {node.is_local
               ? fa
-                ? "تمام ورودی‌های محلی از صفحهٔ اینباندها مدیریت می‌شوند."
-                : "Manage local listeners in Inbounds."
+                ? "تعیین کنید کدام اینباندها روی نود محلی اجرا شوند. با غیرفعال کردن یک اینباند، پورت آن روی سرور پنل بسته می‌شود."
+                : "Choose which inbounds run on the local node. Turning an inbound off removes its listener from the panel server."
               : fa
                 ? "نود راه دور فقط VLESS می‌پذیرد. تأیید پس از همگام‌سازی Agent نمایش داده می‌شود."
                 : "Remote nodes support VLESS only. Confirmation follows agent sync."}
           </p>
-          {owner&&<a className="block underline" href={getBasePath()+"/cores"}>{fa?"ویرایش پروفایل":"Edit Profile"} · {owner.name}</a>}
+          {owner && (
+            <a className="block underline text-[#007BB5]" href={getBasePath() + "/cores"}>
+              {fa ? "پروفایل متصل" : "Attached Profile"} · {owner.name}
+            </a>
+          )}
           {!node.is_local && !fleet.writable && (
-            <p>
+            <p className="text-[#FDFDFD]/60">
               {fa
-                ? "ویرایش به حالت مدیریت‌شده و دسترسی مدیر ارشد نیاز دارد."
-                : "Managed mode and Super Admin access required."}
+                ? "ویرایش نود راه‌دور به حالت مدیریت‌شده و دسترسی مدیر ارشد نیاز دارد."
+                : "Managed mode and Super Admin access required for remote nodes."}
             </p>
           )}
           {(inbound.data ?? [])
@@ -281,9 +282,8 @@ export function NodeAssignments({
                   busy ||
                   !!owner ||
                   !!pairLabel(i.transport_json, node.id, fa) ||
-                  node.is_local ||
-                  !fleet.writable ||
-                  (i.protocol !== "vless" && !data.inbound_ids.includes(i.id))
+                  (node.is_local ? !fleet.superAdmin : !fleet.writable) ||
+                  (!node.is_local && i.protocol !== "vless" && !data.inbound_ids.includes(i.id))
                 }
                 change={(val) => {
                   setConfirm(false);
@@ -303,7 +303,7 @@ export function NodeAssignments({
             <div className="flex gap-2">
               <Button
                 size="sm"
-                disabled={busy || !fleet.writable}
+                disabled={busy || (node.is_local ? !fleet.superAdmin : !fleet.writable)}
                 variant={removing ? "danger" : "primary"}
                 onClick={save}
               >

@@ -123,6 +123,49 @@ impl Database {
             .collect()
     }
 
+    pub async fn local_excluded_inbounds(&self) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar::<_, String>("SELECT inbound_id FROM local_excluded_inbounds")
+            .fetch_all(self.pool())
+            .await?
+            .iter()
+            .map(|id| parse_uuid(id))
+            .collect()
+    }
+
+    pub async fn edit_local_inbounds(&self, changes: &[(Uuid, bool)]) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        for (inbound, enabled) in changes {
+            let query = if *enabled {
+                "DELETE FROM local_excluded_inbounds WHERE inbound_id=?"
+            } else {
+                "INSERT INTO local_excluded_inbounds(inbound_id) VALUES(?) ON CONFLICT DO NOTHING"
+            };
+            sqlx::query(query)
+                .bind(inbound.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn set_local_excluded_inbounds(&self, excluded_ids: &[Uuid]) -> Result<(), DbError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM local_excluded_inbounds")
+            .execute(&mut *tx)
+            .await?;
+        for id in excluded_ids {
+            sqlx::query(
+                "INSERT INTO local_excluded_inbounds(inbound_id) VALUES(?) ON CONFLICT DO NOTHING",
+            )
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn allocate_user(&self, user: Uuid, nodes: &[Uuid]) -> Result<(), DbError> {
         let count = i64::try_from(nodes.len())
             .map_err(|_| DbError::InvalidData("too many nodes".into()))?;

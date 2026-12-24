@@ -1,14 +1,15 @@
 import { ClientTemplates, templateQuery } from "@/components/client-templates";
 import { SubscriptionActivity } from "@/components/subscription-activity";
 import { AppSelect } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { ConfirmAction } from "@/components/confirm-action";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, Link2, Plus, QrCode } from "lucide-react";
-import { motion } from "motion/react";
+import { ExternalLink, Link2, Plus, QrCode, Sliders } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { QRCodeSVG } from "qrcode.react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Drawer } from "vaul";
 import { CopyableField } from "@/components/ui/origin-inputs";
@@ -23,6 +24,7 @@ import {
   api,
   proxyApi,
   publicPortalUrl,
+  type SubSettings,
   type SubscriptionProfile,
 } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
@@ -49,6 +51,53 @@ export function SubscriptionsPage() {
     ...templateQuery,
     enabled: canTemplates,
   });
+  const canSubSettings =
+    auth.data?.admin?.role === "super_admin" ||
+    auth.data?.admin?.role === "admin" ||
+    perms.data?.permissions?.subscriptions === "read" ||
+    perms.data?.permissions?.subscriptions === "write";
+  const subSettingsQuery = useQuery({
+    queryKey: ["sub-settings"],
+    queryFn: proxyApi.getSubSettings,
+    enabled: canSubSettings,
+  });
+  const [subSettingsOpen, setSubSettingsOpen] = useState(false);
+  const [subSettingsBusy, setSubSettingsBusy] = useState(false);
+  const [subDraft, setSubDraft] = useState<SubSettings>({
+    profile_title: "",
+    support_url: "",
+    profile_web_page_url: "",
+    announce: "",
+    update_interval_hours: 12,
+    shuffle_configs: false,
+  });
+  useEffect(() => {
+    if (subSettingsQuery.data) {
+      setSubDraft(subSettingsQuery.data);
+    }
+  }, [subSettingsQuery.data]);
+  const saveBranding = async (e: FormEvent) => {
+    e.preventDefault();
+    if (subSettingsBusy) return;
+    setSubSettingsBusy(true);
+    setErrorMsg(null);
+    try {
+      const saved = await proxyApi.saveSubSettings(subDraft);
+      setSubDraft(saved);
+      void subSettingsQuery.refetch();
+      toast.success(
+        locale === "fa"
+          ? "تنظیمات برندینگ و هدر اشتراک ذخیره شد"
+          : "Subscription branding & headers saved",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save settings";
+      setErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setSubSettingsBusy(false);
+    }
+  };
   const [search, query] = useState("");
   const [format, choose] = useState("auto");
   const [username, setUsername] = useState("");
@@ -117,6 +166,172 @@ export function SubscriptionsPage() {
       </motion.div>
 
       <InlineAlert message={errorMsg} onDismiss={() => setErrorMsg(null)} />
+      {canSubSettings && (
+        <motion.div variants={STAGGER_ITEM}>
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
+                <div>
+                  <div className="text-sm font-semibold text-[#FDFDFD]">
+                    {locale === "fa"
+                      ? "تنظیمات هدر، برندینگ و ترتیب اشتراک"
+                      : "Subscription Branding, Headers & Shuffle"}
+                  </div>
+                  <div className="text-[11px] text-[#FDFDFD]/60">
+                    {locale === "fa"
+                      ? "ارسال هدرهای استاندارد profile-title، support-url، announce و تصادفی‌سازی ترتیب کانفیگ‌ها برای کلاینت‌ها"
+                      : "Send standard profile-title, support-url, announce headers and randomize config order per fetch"}
+                  </div>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setSubSettingsOpen((v) => !v)}
+              >
+                {subSettingsOpen
+                  ? locale === "fa"
+                    ? "بستن تنظیمات"
+                    : "Hide Settings"
+                  : locale === "fa"
+                    ? "ویرایش تنظیمات اشتراک"
+                    : "Edit Subscription Headers"}
+              </Button>
+            </div>
+            <AnimatePresence initial={false}>
+              {subSettingsOpen && (
+                <motion.form
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={{ opacity: 0, height: 0 }}
+                  onSubmit={saveBranding}
+                  className="overflow-hidden pt-3 border-t border-[#6E6E6E]/25 space-y-3.5 text-xs"
+                >
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1">
+                      <span className="text-[#FDFDFD]/80">
+                        {locale === "fa"
+                          ? "عنوان پروفایل در کلاینت (profile-title)"
+                          : "Profile Title (profile-title)"}
+                      </span>
+                      <Input
+                        value={subDraft.profile_title}
+                        onChange={(e) =>
+                          setSubDraft({ ...subDraft, profile_title: e.target.value })
+                        }
+                        placeholder="GoZar VPN"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[#FDFDFD]/80">
+                        {locale === "fa"
+                          ? "لینک پشتیبانی (support-url)"
+                          : "Support URL (support-url)"}
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={subDraft.support_url}
+                        onChange={(e) =>
+                          setSubDraft({ ...subDraft, support_url: e.target.value })
+                        }
+                        placeholder="https://t.me/your_support"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[#FDFDFD]/80">
+                        {locale === "fa"
+                          ? "آدرس صفحه وب پروفایل (profile-web-page-url)"
+                          : "Profile Web Page URL"}
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={subDraft.profile_web_page_url}
+                        onChange={(e) =>
+                          setSubDraft({
+                            ...subDraft,
+                            profile_web_page_url: e.target.value,
+                          })
+                        }
+                        placeholder="https://example.com"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[#FDFDFD]/80">
+                        {locale === "fa"
+                          ? "بازه بروزرسانی خودکار (ساعت)"
+                          : "Auto-Update Interval (Hours)"}
+                      </span>
+                      <Input
+                        type="number"
+                        dir="ltr"
+                        min={1}
+                        max={168}
+                        className="font-mono"
+                        value={subDraft.update_interval_hours}
+                        onChange={(e) =>
+                          setSubDraft({
+                            ...subDraft,
+                            update_interval_hours: Math.max(
+                              1,
+                              Math.min(168, Number(e.target.value) || 12),
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[#FDFDFD]/80">
+                      {locale === "fa"
+                        ? "پیام اعلان در کلاینت (announce)"
+                        : "Client Announcement Banner (announce)"}
+                    </span>
+                    <Input
+                      value={subDraft.announce}
+                      onChange={(e) =>
+                        setSubDraft({ ...subDraft, announce: e.target.value })
+                      }
+                      placeholder={
+                        locale === "fa"
+                          ? "برای دریافت لینک جدید به کانال ما سر بزنید"
+                          : "Check our channel for updates"
+                      }
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#161616] px-3.5 py-2.5 border border-[#6E6E6E]/25">
+                    <div>
+                      <div className="font-medium text-[#FDFDFD]">
+                        {locale === "fa"
+                          ? "تصادفی‌سازی ترتیب کانفیگ‌ها (Shuffle Configs)"
+                          : "Shuffle Config Order"}
+                      </div>
+                      <div className="text-[11px] text-[#FDFDFD]/60">
+                        {locale === "fa"
+                          ? "در هر دریافت اشتراک، ترتیب هاست‌ها و سرورها به‌صورت تصادفی چیده می‌شود تا بار بین نودها پخش شود."
+                          : "Randomize outbound order on every subscription fetch to distribute client load."}
+                      </div>
+                    </div>
+                    <Switch
+                      checked={subDraft.shuffle_configs}
+                      onCheckedChange={(v) =>
+                        setSubDraft({ ...subDraft, shuffle_configs: v })
+                      }
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button size="sm" disabled={subSettingsBusy}>
+                      {locale === "fa" ? "ذخیره تنظیمات اشتراک" : "Save Subscription Settings"}
+                    </Button>
+                  </div>
+                </motion.form>
+              )}
+            </AnimatePresence>
+          </Card>
+        </motion.div>
+      )}
       {canTemplates &&
         (templates.data ? (
           <ClientTemplates

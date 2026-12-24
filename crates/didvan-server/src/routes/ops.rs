@@ -981,6 +981,7 @@ pub async fn node_assignments(
     auth.require_role(AdminRole::Admin)?;
     let _lock = state.config_lock.lock().await;
     let inbounds = state.db.list_inbounds().await?;
+    let local_excluded = state.db.local_excluded_inbounds().await?;
     let mut rows = Vec::new();
     for node in state.db.list_nodes().await? {
         let edges = if node.is_local {
@@ -991,7 +992,12 @@ pub async fn node_assignments(
         let ids: Vec<_> = inbounds
             .iter()
             .filter(|ib| {
-                crate::split_pair::select(ib, node.id, node.is_local || edges.contains(&ib.id))
+                let assigned = if node.is_local {
+                    !local_excluded.contains(&ib.id)
+                } else {
+                    edges.contains(&ib.id)
+                };
+                crate::split_pair::select(ib, node.id, assigned)
             })
             .map(|ib| ib.id)
             .collect();
@@ -1044,31 +1050,54 @@ pub async fn edit_assignments(
     Json(changes): Json<Vec<AssignmentChange>>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::SuperAdmin)?;
-    if !crate::sync::managed() {
-        return Err(ApiError::Conflict("Managed mode required".into()));
-    }
-    let _lock = state.config_lock.lock().await;
+    let lock = state.config_lock.lock().await;
     let nodes = state.db.list_nodes().await?;
     let inbounds = state.db.list_inbounds().await?;
     let mut seen = std::collections::HashSet::new();
-    let mut edits = Vec::new();
+    let mut remote_edits = Vec::new();
+    let mut local_edits = Vec::new();
     for change in changes {
-        super::cores::check_manual(&state, change.node_id).await?;
-        if !seen.insert((change.node_id, change.inbound_id))
-            || !nodes.iter().any(|n| !n.is_local && n.id == change.node_id)
-            || !inbounds.iter().any(|ib| {
-                ib.id == change.inbound_id
-                    && crate::split_pair::pair(ib).is_none()
-                    && (!change.enabled || ib.protocol == "vless")
-            })
-        {
+        let Some(target) = nodes.iter().find(|n| n.id == change.node_id) else {
+            return Err(ApiError::BadRequest("Unknown node in assignment".into()));
+        };
+        if !seen.insert((change.node_id, change.inbound_id)) {
             return Err(ApiError::BadRequest(
-                "Expected unique remote node and VLESS inbound pairs".into(),
+                "Duplicate node and inbound pair".into(),
             ));
         }
-        edits.push((change.node_id, change.inbound_id, change.enabled));
+        let Some(ib) = inbounds
+            .iter()
+            .find(|ib| ib.id == change.inbound_id && crate::split_pair::pair(ib).is_none())
+        else {
+            return Err(ApiError::BadRequest(
+                "Expected non-paired inbound for node assignment".into(),
+            ));
+        };
+        if target.is_local {
+            local_edits.push((change.inbound_id, change.enabled));
+        } else {
+            if !crate::sync::managed() {
+                return Err(ApiError::Conflict("Managed mode required".into()));
+            }
+            super::cores::check_manual(&state, change.node_id).await?;
+            if change.enabled && ib.protocol != "vless" {
+                return Err(ApiError::BadRequest(
+                    "Expected unique remote node and VLESS inbound pairs".into(),
+                ));
+            }
+            remote_edits.push((change.node_id, change.inbound_id, change.enabled));
+        }
     }
-    state.db.edit_edge_inbounds(&edits).await?;
+    if !remote_edits.is_empty() {
+        state.db.edit_edge_inbounds(&remote_edits).await?;
+    }
+    if !local_edits.is_empty() {
+        state.db.edit_local_inbounds(&local_edits).await?;
+    }
+    drop(lock);
+    if !local_edits.is_empty() {
+        let _ = crate::sync::auto_sync_zurvan(&state, None, "Local node inbound assignment").await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1079,21 +1108,37 @@ pub async fn set_edge_inbounds(
     Json(ids): Json<Vec<Uuid>>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_role(AdminRole::SuperAdmin)?;
-    let _lock = state.config_lock.lock().await;
-    if !state
+    let lock = state.config_lock.lock().await;
+    let target = state
         .db
         .list_nodes()
         .await?
-        .iter()
-        .any(|n| n.id == id && !n.is_local)
-    {
-        return Err(ApiError::NotFound("edge not found".into()));
-    }
+        .into_iter()
+        .find(|n| n.id == id)
+        .ok_or_else(|| ApiError::NotFound("node not found".into()))?;
     let inbounds = state.db.list_inbounds().await?;
-    if ids.iter().any(|id| {
+    if target.is_local {
+        if ids.iter().any(|ib_id| {
+            !inbounds
+                .iter()
+                .any(|i| i.id == *ib_id && crate::split_pair::pair(i).is_none())
+        }) {
+            return Err(ApiError::BadRequest("invalid inbound for local node".into()));
+        }
+        let excluded: Vec<Uuid> = inbounds
+            .iter()
+            .filter(|i| crate::split_pair::pair(i).is_none() && !ids.contains(&i.id))
+            .map(|i| i.id)
+            .collect();
+        state.db.set_local_excluded_inbounds(&excluded).await?;
+        drop(lock);
+        let _ = crate::sync::auto_sync_zurvan(&state, None, "Local node inbound assignment").await;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if ids.iter().any(|ib_id| {
         !inbounds
             .iter()
-            .any(|i| i.id == *id && crate::split_pair::pair(i).is_none() && i.protocol == "vless")
+            .any(|i| i.id == *ib_id && crate::split_pair::pair(i).is_none() && i.protocol == "vless")
     }) {
         return Err(ApiError::BadRequest(
             "managed edge requires VLESS inbounds".into(),
