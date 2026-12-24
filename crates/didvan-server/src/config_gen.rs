@@ -574,9 +574,13 @@ fn write_inbound_section(
             | "masque"
             | "dns-tunnel"
     ) {
-        let force_tls = matches!(proto, "hysteria2" | "hysteria1" | "tuic" | "any-tls" | "naive" | "masque");
-        let is_grpc = json_str(&tr, "type").is_some_and(|t| t.eq_ignore_ascii_case("grpc"));
-        write_tls_section(out, &tls, force_tls, is_grpc);
+        let force_tls = matches!(
+            proto,
+            "hysteria2" | "hysteria1" | "tuic" | "any-tls" | "naive" | "masque"
+        );
+        let needs_h2 =
+            json_str(&tr, "type").is_some_and(|t| matches!(t, "grpc" | "xhttp" | "splithttp"));
+        write_tls_section(out, &tls, force_tls, needs_h2);
     }
 
     if matches!(proto, "vless" | "vmess" | "trojan") {
@@ -763,7 +767,7 @@ fn format_tuic_user(name: &str, uuid: &str, password: &str) -> String {
     )
 }
 
-fn write_tls_section(out: &mut String, tls: &Value, force_tls: bool, is_grpc: bool) {
+fn write_tls_section(out: &mut String, tls: &Value, force_tls: bool, needs_h2: bool) {
     let sec = json_str(tls, "security").unwrap_or("");
     let enabled = force_tls
         || tls
@@ -827,7 +831,7 @@ fn write_tls_section(out: &mut String, tls: &Value, force_tls: bool, is_grpc: bo
             let _ = writeln!(out, "key_path = \"{}\"", escape_toml(key));
         }
         let mut alpn = parse_csv_or_array(tls, "alpn", "alpn");
-        if is_grpc && !alpn.iter().any(|a| a.eq_ignore_ascii_case("h2")) {
+        if needs_h2 && !alpn.iter().any(|a| a.eq_ignore_ascii_case("h2")) {
             alpn.insert(0, "h2".to_owned());
         }
         if !alpn.is_empty() {

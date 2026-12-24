@@ -32,9 +32,16 @@ pub async fn list_inbounds(
         for item in &mut items {
             "{}".clone_into(&mut item.settings_json);
             "{}".clone_into(&mut item.tls_json);
-            let worker = serde_json::from_str::<serde_json::Value>(&item.transport_json)
-                .is_ok_and(|tr| tr["type"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("worker-ws")));
-            item.transport_json = if worker && auth.scope.as_deref() == Some("provisioning") {
+            let worker =
+                serde_json::from_str::<serde_json::Value>(&item.transport_json).is_ok_and(|tr| {
+                    tr["type"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("worker-ws"))
+                });
+            let split = crate::share_uri::is_split(&item.transport_json);
+            item.transport_json = if split && auth.scope.as_deref() == Some("provisioning") {
+                r#"{"type":"xhttp","split_ip":true}"#.to_owned()
+            } else if worker && auth.scope.as_deref() == Some("provisioning") {
                 r#"{"type":"worker-ws"}"#.to_owned()
             } else {
                 "{}".to_owned()
@@ -102,6 +109,88 @@ fn validate_worker(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result
     Ok(())
 }
 
+fn validate_split(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<(), ApiError> {
+    use crate::config_gen::{json_str, parse_csv_or_array};
+    use std::net::IpAddr;
+    let invalid = || {
+        ApiError::BadRequest("Split-IP requires VLESS XHTTP, two distinct IPs on one wildcard listener, TLS or REALITY and a supported SNI".into())
+    };
+    let tls: serde_json::Value = serde_json::from_str(&req.tls_json).map_err(|_| invalid())?;
+    let settings: serde_json::Value =
+        serde_json::from_str(&req.settings_json).map_err(|_| invalid())?;
+    let dl = &tr["download_settings"];
+    let up: IpAddr = req
+        .share_host_override
+        .as_deref()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let down: IpAddr = json_str(dl, "server")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let names = parse_csv_or_array(&tls, "server_names", "server_name");
+    let name = json_str(dl, "server_name")
+        .or_else(|| names.first().map(String::as_str))
+        .ok_or_else(invalid)?;
+    if tls["security"] == "tls" {
+        if ["certificate_path", "key_path"]
+            .iter()
+            .any(|key| json_str(&tls, key).is_none_or(|v| v.trim().is_empty()))
+        {
+            return Err(ApiError::BadRequest(
+                "Split-IP TLS requires explicit certificate and private key paths".into(),
+            ));
+        }
+        let alpn = parse_csv_or_array(&tls, "alpn", "alpn");
+        if !alpn.is_empty() && alpn[0] != "h2" {
+            return Err(ApiError::BadRequest(
+                "Split-IP TLS requires h2 first in ALPN".into(),
+            ));
+        }
+    }
+    if req.protocol != "vless"
+        || req.share_address_strategy != "custom"
+        || tr["type"] != "xhttp"
+        || !matches!(tr["mode"].as_str(), Some("stream-up" | "packet-up"))
+        || !matches!(tls["security"].as_str(), Some("tls" | "reality"))
+        || !settings.is_object()
+        || names.is_empty()
+        || names
+            .iter()
+            .any(|v| !crate::sync::valid_dns_name(v) || v.parse::<IpAddr>().is_ok())
+        || dl
+            .get("server_name")
+            .is_some_and(|v| !v.is_string() || v == "")
+        || !crate::sync::valid_dns_name(name)
+        || name.parse::<IpAddr>().is_ok()
+        || (tls["security"] == "reality" && !names.iter().any(|v| v == name))
+        || up == down
+        || up.is_ipv4() != down.is_ipv4()
+        || [up, down]
+            .iter()
+            .any(|ip| ip.is_unspecified() || ip.is_multicast())
+        || req.listen != if up.is_ipv4() { "0.0.0.0" } else { "::" }
+        || !dl.as_object().is_some_and(|o| {
+            o.keys()
+                .all(|k| matches!(k.as_str(), "server" | "server_name"))
+        })
+        || json_str(&settings, "flow").is_some_and(|v| v != "none")
+        || json_str(&settings, "encryption").is_some_and(|v| v != "none")
+        || json_str(&settings, "decryption").is_some_and(|v| v != "none")
+        || !json_str(tr, "path").is_some_and(|v| {
+            v.starts_with('/')
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
+        })
+        || json_str(tr, "host").is_some_and(|v| !crate::sync::valid_dns_name(v))
+        || tr
+            .get("sc_max_each_post_bytes")
+            .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=4_194_304).contains(&n)))
+    {
+        return Err(invalid());
+    }
+    crate::sync::validate_managed(&req.protocol, &req.tls_json)
+}
+
 fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> {
     let tr: serde_json::Value = serde_json::from_str(if req.transport_json.trim().is_empty() {
         "{}"
@@ -109,6 +198,14 @@ fn validate_managed_inbound(req: &UpsertInboundRequest) -> Result<(), ApiError> 
         &req.transport_json
     })
     .map_err(|_| ApiError::BadRequest("invalid transport JSON".into()))?;
+    if tr.get("downloadSettings").is_some() || tr["extra"].get("downloadSettings").is_some() {
+        return Err(ApiError::BadRequest(
+            "Use download_settings on the inbound".into(),
+        ));
+    }
+    if tr.get("download_settings").is_some() {
+        validate_split(req, &tr)?;
+    }
     if tr["type"]
         .as_str()
         .is_some_and(|s| s.eq_ignore_ascii_case("worker-ws"))
@@ -191,6 +288,7 @@ pub async fn preview_inbound(
     uri: Uri,
     Json(req): Json<UpsertInboundRequest>,
 ) -> Result<Json<InboundPreviewResponse>, ApiError> {
+    validate_managed_inbound(&req)?;
     let now = Utc::now();
     let sample_id = Uuid::nil();
     let temp_ib = InboundRecord {

@@ -354,6 +354,51 @@ fn push_security_params(params: &mut Vec<String>, tls: &Value, host: &str, secur
     }
 }
 
+pub(crate) fn is_split(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .is_ok_and(|tr| tr["type"] == "xhttp" && tr["download_settings"].is_object())
+}
+
+fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
+    use serde_json::json;
+    let security = detect_security(tls);
+    let primary = first_sni(tls, host);
+    let endpoint = |sni: &str| {
+        let mut v = json!({"network":"xhttp","security":security,
+            "xhttpSettings":{"path":tr["path"],"host":json_str(tr,"host").unwrap_or(sni)}});
+        let fp = json_str(tls, "fingerprint").unwrap_or("chrome");
+        if security == "reality" {
+            v["realitySettings"] = json!({"serverName":sni,"fingerprint":fp,
+                "publicKey":reality_public_key(tls),
+                "shortId":parse_csv_or_array(tls,"short_ids","short_id").first().cloned().unwrap_or_default()});
+        } else {
+            v["tlsSettings"] = json!({"serverName":sni,"fingerprint":fp,"alpn":["h2"]});
+        }
+        v
+    };
+    let dl = &tr["download_settings"];
+    let mut down = endpoint(json_str(dl, "server_name").unwrap_or(&primary));
+    down["address"] = dl["server"].clone();
+    down["port"] = json!(port);
+    let mut stream = endpoint(&primary);
+    let x = &mut stream["xhttpSettings"];
+    x["mode"] = tr["mode"].clone();
+    x["downloadSettings"] = down;
+    if let Some(size) = tr["sc_max_each_post_bytes"].as_u64() {
+        x["scMaxEachPostBytes"] = json!(size);
+    }
+    stream
+}
+
+fn split_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile) -> Value {
+    let tls = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
+    let tr = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
+    serde_json::json!({"remarks":ib.tag,
+        "inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks","settings":{"auth":"noauth"}}],
+        "outbounds":[{"tag":"proxy","protocol":"vless","settings":{"address":host,"port":ib.port,"id":sub.id,"encryption":"none"},
+        "streamSettings":split_stream(host,ib.port,&tls,&tr)}]})
+}
+
 fn build_vless_uri(
     host: &str,
     port: u16,
@@ -376,7 +421,23 @@ fn build_vless_uri(
     {
         params.push(format!("flow={}", url_encode(flow)));
     }
-    push_transport_params(&mut params, tr, net);
+    if net == "xhttp" && tr["download_settings"].is_object() {
+        let stream = split_stream(host, port, tls, tr);
+        let x = &stream["xhttpSettings"];
+        params.push("type=xhttp".into());
+        for key in ["path", "host", "mode"] {
+            if let Some(value) = x[key].as_str() {
+                params.push(format!("{key}={}", url_encode(value)));
+            }
+        }
+        let mut extra = serde_json::json!({"downloadSettings":x["downloadSettings"]});
+        if let Some(size) = x.get("scMaxEachPostBytes") {
+            extra["scMaxEachPostBytes"] = size.clone();
+        }
+        params.push(format!("extra={}", url_encode(&extra.to_string())));
+    } else {
+        push_transport_params(&mut params, tr, net);
+    }
     format!(
         "vless://{uuid}@{authority}:{port}?{}#{encoded_label}",
         params.join("&")
@@ -733,6 +794,19 @@ pub fn render_subscription<'a>(
             && url.query().is_none() && url.fragment().is_none())
         .map_or_else(|| "https://www.gstatic.com/generate_204".to_owned(), |url| url.to_string());
     match format {
+        "xray" => {
+            let mut profiles: Vec<_> = active_inbounds
+                .iter()
+                .filter(|ib| is_split(&ib.transport_json))
+                .map(|ib| split_profile(resolve_share_host(ib, panel_host, node_address), ib, sub))
+                .collect();
+            let doc = if profiles.len() == 1 {
+                profiles.remove(0)
+            } else {
+                Value::Array(profiles)
+            };
+            ("application/json; charset=utf-8", doc.to_string())
+        }
         "clash" => {
             let mut yaml = String::from("mixed-port: 7890\nallow-lan: false\nmode: rule\nproxies:\n");
             let mut proxy_names = Vec::new();
@@ -1183,8 +1257,44 @@ pub fn render_subscription<'a>(
                     if let Some(p) = json_str(&tr, "path") {
                         let _ = writeln!(toml, "path = \"{}\"", escape_toml(p));
                     }
-                    if let Some(h) = json_str(&tr, "host") {
+                    let split = net == "xhttp" && tr["download_settings"].is_object();
+                    if let Some(h) = json_str(&tr, "host").or_else(|| split.then_some(sni.as_str()))
+                    {
                         let _ = writeln!(toml, "host = \"{}\"", escape_toml(h));
+                    }
+                    if net == "xhttp" {
+                        if let Some(mode) = json_str(&tr, "mode") {
+                            let _ = writeln!(toml, "mode = \"{}\"", escape_toml(mode));
+                        }
+                        if let Some(size) = tr["sc_max_each_post_bytes"].as_u64() {
+                            let _ = writeln!(toml, "sc_max_each_post_bytes = {size}");
+                        }
+                        if let Some(server) = json_str(&tr["download_settings"], "server") {
+                            let name =
+                                json_str(&tr["download_settings"], "server_name").unwrap_or(&sni);
+                            let h = json_str(&tr, "host").unwrap_or(name);
+                            let _ = writeln!(
+                                toml,
+                                "[outbounds.transport.download_settings]\nserver = \"{}\"\nserver_port = {}\nhost = \"{}\"\n[outbounds.transport.download_settings.tls]\nenabled = true\nserver_name = \"{}\"\nalpn = [\"h2\"]",
+                                escape_toml(server),
+                                ib.port,
+                                escape_toml(h),
+                                escape_toml(name)
+                            );
+                            if security == "reality" {
+                                let key = reality_public_key(&tls).unwrap_or_default();
+                                let sid = parse_csv_or_array(&tls, "short_ids", "short_id")
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let _ = writeln!(
+                                    toml,
+                                    "[outbounds.transport.download_settings.tls.reality]\nenabled = true\npublic_key = \"{}\"\nshort_id = \"{}\"",
+                                    escape_toml(&key),
+                                    escape_toml(&sid)
+                                );
+                            }
+                        }
                     }
                     if let Some(s) = json_str(&tr, "service_name") {
                         let _ = writeln!(toml, "service_name = \"{}\"", escape_toml(s));

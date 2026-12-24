@@ -269,7 +269,9 @@ async fn visible_inbounds(
                 let mut remote = ib.clone();
                 remote.tag = format!("{} · {}", node.name, ib.tag);
                 "custom".clone_into(&mut remote.share_address_strategy);
-                remote.share_host_override = Some(node.address.clone());
+                if !crate::share_uri::is_split(&remote.transport_json) {
+                    remote.share_host_override = Some(node.address.clone());
+                }
                 visible.push(remote);
             }
         }
@@ -370,6 +372,26 @@ pub async fn public_portal_data(
     }))
 }
 
+fn subscription_format<'a>(query: &'a SubFormatQuery, headers: &HeaderMap) -> &'a str {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    query.format.as_deref().unwrap_or_else(|| {
+        if ua.contains("clash") || ua.contains("mihomo") {
+            "clash"
+        } else if ua.contains("sing-box") || ua.contains("sfa") || ua.contains("sfi") {
+            "singbox"
+        } else if ua.contains("zurvan") {
+            "zurvan"
+        } else {
+            "base64"
+        }
+    })
+}
+
 pub async fn public_sub_endpoint(
     State(state): State<AppState>,
     req_host: Option<Host>,
@@ -404,24 +426,25 @@ pub async fn public_sub_endpoint(
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
 
-    let ua = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let format = query.format.as_deref().unwrap_or_else(|| {
-        if ua.contains("clash") || ua.contains("mihomo") {
-            "clash"
-        } else if ua.contains("sing-box") || ua.contains("sfa") || ua.contains("sfi") {
-            "singbox"
-        } else if ua.contains("zurvan") {
-            "zurvan"
-        } else {
-            "base64"
+    let format = subscription_format(&query, &headers);
+    let mut inbounds = inbounds;
+    if matches!(format, "singbox" | "clash") {
+        inbounds.retain(|ib| !crate::share_uri::is_split(&ib.transport_json));
+        if inbounds.is_empty() {
+            return Ok((
+                StatusCode::NOT_ACCEPTABLE,
+                "Split-IP requires Xray JSON or TheHole TOML",
+            )
+                .into_response());
         }
-    });
-
+    }
+    if format == "xray"
+        && !inbounds
+            .iter()
+            .any(|ib| crate::share_uri::is_split(&ib.transport_json))
+    {
+        return Ok((StatusCode::NOT_ACCEPTABLE, "No Split-IP routes").into_response());
+    }
     let (content_type, body) = if format == "base64" || format == "raw" {
         use base64::Engine;
         let all_uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);

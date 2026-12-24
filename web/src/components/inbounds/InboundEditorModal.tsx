@@ -400,6 +400,15 @@ export function InboundEditorModal({
   const [grpcAuthority, setGrpcAuthority] = useState("");
   const [grpcMultiMode, setGrpcMultiMode] = useState(false);
   const [xhttpMode, setXhttpMode] = useState("auto");
+  const [splitIp, setSplitIp] = useState(false);
+  const [downloadIp, setDownloadIp] = useState("");
+  const [downloadSni, setDownloadSni] = useState("");
+  const loadSplit = (value: unknown) => {
+    const dl = value as Record<string, unknown> | undefined;
+    setSplitIp(!!dl);
+    setDownloadIp(typeof dl?.server === "string" ? dl.server : "");
+    setDownloadSni(typeof dl?.server_name === "string" ? dl.server_name : "");
+  };
   const [xhttpMaxPost, setXhttpMaxPost] = useState("");
   const [mkcpSeed, setMkcpSeed] = useState("");
   const [mkcpMtu, setMkcpMtu] = useState("1350");
@@ -499,6 +508,7 @@ export function InboundEditorModal({
       setGrpcServiceName("grpc");
       setGrpcAuthority("");
       setGrpcMultiMode(false);
+      loadSplit(null);
       setXhttpMode("auto");
       setXhttpMaxPost("");
       setMkcpSeed("");
@@ -638,6 +648,7 @@ export function InboundEditorModal({
     setGrpcServiceName(typeof tr.service_name === "string" ? tr.service_name : "grpc");
     setGrpcAuthority(typeof tr.authority === "string" ? tr.authority : "");
     setGrpcMultiMode(Boolean(tr.multi_mode));
+    loadSplit(tr.download_settings);
     setXhttpMode(typeof tr.mode === "string" ? tr.mode : "auto");
     setXhttpMaxPost(tr.sc_max_each_post_bytes ? String(tr.sc_max_each_post_bytes) : "");
     setMkcpSeed(typeof tr.seed === "string" ? tr.seed : "");
@@ -840,6 +851,12 @@ export function InboundEditorModal({
         trObj.path = transportPath.trim() || "/";
         if (transportHost.trim()) trObj.host = transportHost.trim();
         trObj.mode = xhttpMode;
+        if (splitIp && protocol === "vless") {
+          trObj.download_settings = {
+            server: downloadIp.trim(),
+            ...(downloadSni.trim() && { server_name: downloadSni.trim() }),
+          };
+        }
         const maxPost = Number(xhttpMaxPost);
         if (Number.isFinite(maxPost) && maxPost > 0) trObj.sc_max_each_post_bytes = maxPost;
       } else if (effectiveTransport === "grpc") {
@@ -946,6 +963,9 @@ export function InboundEditorModal({
     transportHost,
     wsEarlyDataHeader,
     wsMaxEarlyData,
+    splitIp,
+    downloadIp,
+    downloadSni,
     xhttpMode,
     xhttpMaxPost,
     grpcServiceName,
@@ -1155,6 +1175,30 @@ export function InboundEditorModal({
       return;
     }
 
+    if (protocol === "vless" && transport === "xhttp" && splitIp) {
+      if (!downloadIp.trim() || !shareHostOverride.trim() || shareHostOverride.trim() === downloadIp.trim() || shareStrategy !== "custom") {
+        setErrorMsg("Enter distinct upload and download IPs on the same node.");
+        switchTab("stream");
+        return;
+      }
+      const expectedListen = shareHostOverride.includes(":") ? "::" : "0.0.0.0";
+      if ((listen.trim() || "0.0.0.0") !== expectedListen) {
+        setErrorMsg(`Both addresses must reach one listener. Set Listen to ${expectedListen}.`);
+        switchTab("basics");
+        return;
+      }
+      if (security === "tls" && (!certPath.trim() || !keyPath.trim() || (alpn.trim() && alpn.split(",")[0].trim() !== "h2"))) {
+        setErrorMsg("Set certificate and private key paths and put h2 first in ALPN.");
+        switchTab("security");
+        return;
+      }
+      if (!["tls", "reality"].includes(security) || !sni.trim() || (security === "tls" && allowInsecure)) {
+        setErrorMsg("Split-IP requires verified TLS or REALITY and a server name.");
+        switchTab("security");
+        return;
+      }
+    }
+
     if (transport === "worker-ws") {
       if (parsedPort !== 443 || allowAllUsers || shareStrategy !== "custom") {
         setErrorMsg("Workers require port 443, a custom share host and explicit user assignments.");
@@ -1258,6 +1302,7 @@ export function InboundEditorModal({
           if (typeof tr.path === "string") setTransportPath(tr.path);
           if (typeof tr.host === "string") setTransportHost(tr.host);
           if (typeof tr.service_name === "string") setGrpcServiceName(tr.service_name);
+          loadSplit(tr.download_settings);
           if (typeof tr.mode === "string") setXhttpMode(tr.mode);
         }
         if (tls && typeof tls === "object") {
@@ -2258,6 +2303,33 @@ export function InboundEditorModal({
                             )}
                             {transport === "xhttp" && (
                               <>
+                                {protocol === "vless" && (
+                                  <FormRow label="Split-IP">
+                                    <Switch checked={splitIp} onCheckedChange={(enabled) => {
+                                      setSplitIp(enabled);
+                                      if (enabled) {
+                                        setXhttpMode("stream-up");
+                                        setShareStrategy("custom");
+                                        setAllowInsecure(false);
+                                        setAlpn("h2");
+                                      }
+                                    }} />
+                                  </FormRow>
+                                )}
+                                {protocol === "vless" && splitIp && (
+                                  <>
+                                    <p className="text-xs text-[#BDBDBD]">Both addresses must reach this listener on port {port}. Use Xray or TheHole. One quota covers both directions.</p>
+                                    <FormRow label="Upload IP">
+                                      <Input value={shareHostOverride} onChange={(e) => { setShareStrategy("custom"); setShareHostOverride(e.target.value); }} placeholder="192.0.2.10" className="font-mono" />
+                                    </FormRow>
+                                    <FormRow label="Download IP">
+                                      <Input value={downloadIp} onChange={(e) => setDownloadIp(e.target.value)} placeholder="192.0.2.11" className="font-mono" />
+                                    </FormRow>
+                                    <FormRow label="Download SNI">
+                                      <Input value={downloadSni} onChange={(e) => setDownloadSni(e.target.value)} placeholder={sni.split(",")[0] || "Use upload SNI"} className="font-mono" />
+                                    </FormRow>
+                                  </>
+                                )}
                                 <FormRow label="XHTTP Mode">
                                   <AppSelect
                                     value={xhttpMode}
@@ -2267,7 +2339,7 @@ export function InboundEditorModal({
                                       { value: "packet-up", label: "Packet Up" },
                                       { value: "stream-up", label: "Stream Up" },
                                       { value: "stream-one", label: "Stream One" },
-                                    ]}
+                                    ].filter((o) => !splitIp || protocol !== "vless" || ["stream-up","packet-up"].includes(o.value))}
                                   />
                                 </FormRow>
                                 <FormRow label="Max POST Bytes">

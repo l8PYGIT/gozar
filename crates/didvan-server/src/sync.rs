@@ -10,7 +10,7 @@ use crate::state::AppState;
 
 const DNS_SETTINGS_KEY: &str = "split_dns_config";
 
-fn valid_dns_name(name: &str) -> bool {
+pub(crate) fn valid_dns_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 253
         && name.split('.').all(|label| {

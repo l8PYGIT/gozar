@@ -36,7 +36,7 @@ import {
 } from "@/lib/motion";
 import { copyToClipboard, formatBytes, formatLabel } from "@/lib/utils";
 
-type SubFormatKey = "auto" | "base64" | "clash" | "singbox" | "zurvan" | "raw";
+type SubFormatKey = "auto" | "base64" | "clash" | "singbox" | "zurvan" | "raw" | "xray";
 type PlatformKey = "all" | "ios" | "android" | "windows" | "macos" | "linux";
 
 interface FormatOption {
@@ -58,7 +58,8 @@ const FORMAT_OPTIONS: FormatOption[] = [
   { key: "base64", label: "Base64", extension: "txt" },
   { key: "clash", label: "Clash", extension: "yaml" },
   { key: "singbox", label: "Sing-Box", extension: "json" },
-  { key: "zurvan", label: "Zurvan", extension: "toml" },
+  { key: "xray", label: "Xray Split-IP", extension: "json" },
+  { key: "zurvan", label: "TheHole", extension: "toml" },
   { key: "raw", label: "Raw", extension: "txt" },
 ];
 
@@ -275,10 +276,12 @@ export function PublicPortalPage({ token }: { token: string }) {
     });
   }, [data, protocolFilter, searchQuery]);
 
-  const visibleApps = useMemo(() => {
-    if (selectedPlatform === "all") return CLIENT_APPS;
-    return CLIENT_APPS.filter((app) => app.platforms.includes(selectedPlatform));
-  }, [selectedPlatform]);
+  const splitCount = data?.uris.filter((u) => u.uri.includes("downloadSettings")).length ?? 0;
+  const onlySplit = splitCount > 0 && splitCount === data?.uris.length;
+  const visibleApps = CLIENT_APPS.filter((app) =>
+    (selectedPlatform === "all" || app.platforms.includes(selectedPlatform)) &&
+    (!onlySplit || app.id === "zurvan" || app.id === "v2rayng")
+  );
 
   if (isLoading) {
     return <SubPageSkeleton />;
@@ -546,8 +549,9 @@ export function PublicPortalPage({ token }: { token: string }) {
               </Button>
             </div>
 
+            {splitCount > 0 && <p className="text-xs text-[#BDBDBD]">Split-IP · Xray JSON / TheHole TOML</p>}
             <div className="flex flex-wrap gap-1 rounded-lg bg-[#161616] p-1 border border-[#6E6E6E]/25">
-              {FORMAT_OPTIONS.map((opt) => {
+              {FORMAT_OPTIONS.filter((opt) => opt.key === "xray" ? splitCount > 0 : !onlySplit || !["singbox","clash"].includes(opt.key)).map((opt) => {
                 const active = selectedFormat === opt.key;
                 return (
                   <button
