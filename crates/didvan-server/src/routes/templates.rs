@@ -1,6 +1,6 @@
 use crate::{auth::AuthContext, error::ApiError, state::AppState};
 use axum::{Json, extract::State};
-use didvan_shared::{AdminRole, InboundRecord};
+use didvan_shared::InboundRecord;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -69,7 +69,7 @@ pub async fn list(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<Vec<Template>>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "templates", false).await?;
     Ok(Json(read(&state).await?))
 }
 pub async fn save(
@@ -77,7 +77,7 @@ pub async fn save(
     auth: AuthContext,
     Json(rows): Json<Vec<Template>>,
 ) -> Result<Json<Vec<Template>>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "templates", true).await?;
     let mut ids = HashSet::new();
     if rows.len() > 100
         || rows.iter().any(|t| {

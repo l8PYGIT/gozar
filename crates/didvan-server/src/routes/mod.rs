@@ -27,6 +27,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/auth/api-key", post(auth::login_with_api_key))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/permissions", get(auth::my_permissions))
         .route("/auth/2fa/enroll", post(auth::totp_enroll))
         .route("/auth/2fa/verify", post(auth::totp_verify))
         .route("/auth/2fa/disable", post(auth::totp_disable))
@@ -75,6 +76,9 @@ pub fn api_router() -> Router<AppState> {
         .route("/zurvan/selectors/{group}", put(zurvan::switch_selector))
         .route("/zurvan/sessions/{id}", delete(zurvan::kill_session))
         .route("/zurvan/revisions", get(zurvan::list_revisions))
+        .route("/zurvan/logs", get(zurvan::recent_logs))
+        .route("/zurvan/geofiles", get(zurvan::geofiles_status))
+        .route("/zurvan/geofiles/refresh", post(zurvan::refresh_geofiles))
         .route(
             "/inbounds",
             get(proxy::list_inbounds).post(proxy::create_inbound),
@@ -164,11 +168,14 @@ pub fn api_router() -> Router<AppState> {
         .route("/workers/connection", put(workers::connect))
         .route("/workers/{id}", post(workers::manage).delete(workers::remove))
         .route("/hosts", get(hosts::list).put(hosts::save))
+        .route("/hosts/preview/{user_id}", get(hosts::preview))
         .route("/hosts/{node}/{inbound}", put(hosts::replace))
         .route("/cores", get(cores::list).put(cores::save))
         .route("/cores/{id}", delete(cores::remove))
         .route("/nodes", get(ops::list_nodes).post(ops::create_node))
         .route("/nodes/controls", get(controls::list).put(controls::edit))
+        .route("/nodes/probe", post(controls::probe_all_nodes))
+        .route("/nodes/{id}/probe", post(controls::probe_node))
         .route("/nodes/{id}/activity", get(controls::detail))
         .route(
             "/nodes/assignments",

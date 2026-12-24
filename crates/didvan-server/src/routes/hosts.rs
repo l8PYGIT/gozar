@@ -2,11 +2,13 @@ use crate::{auth::AuthContext, error::ApiError, state::AppState};
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, Uri},
 };
+use axum_extra::extract::Host as ReqHost;
+use chrono::Utc;
 use didvan_db::hosts::{Catalog, Endpoint, Host, Profile};
 use didvan_shared::{AdminRole, InboundRecord};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub fn valid_address(value: &str) -> bool {
@@ -40,13 +42,20 @@ pub async fn list(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<Catalog>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "hosts", false).await?;
     Ok(Json(state.db.host_catalog().await?))
 }
 
 fn clean(v: &str) -> bool {
     v.len() <= 512 && !v.chars().any(char::is_control)
 }
+fn valid_extra(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || (trimmed.len() <= 2048
+            && serde_json::from_str::<Value>(trimmed).is_ok_and(|v| v.is_object()))
+}
+
 fn valid(p: &Profile) -> bool {
     !p.remark.trim().is_empty()
         && clean(&p.remark)
@@ -72,6 +81,11 @@ fn valid(p: &Profile) -> bool {
         && clean(&p.path)
         && (p.path.is_empty() || p.path.starts_with('/'))
         && clean(&p.service_name)
+        && matches!(
+            p.xhttp_mode.as_str(),
+            "" | "auto" | "packet-up" | "stream-up" | "stream-one"
+        )
+        && valid_extra(&p.extra)
 }
 
 pub async fn save(
@@ -79,7 +93,7 @@ pub async fn save(
     auth: AuthContext,
     Json(catalog): Json<Catalog>,
 ) -> Result<Json<Catalog>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "hosts", true).await?;
     let _lock = state.config_lock.lock().await;
     let old = state.db.host_catalog().await?;
     if old.version != catalog.version {
@@ -210,37 +224,80 @@ fn object(raw: &str) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn apply(
+fn format_gb_label(bytes: i64) -> String {
+    if bytes <= 0 {
+        return "Unlimited".to_owned();
+    }
+    let gb = bytes as f64 / 1_073_741_824.0;
+    if gb >= 100.0 {
+        format!("{gb:.0} GB")
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+fn format_days_left(sub: &SubscriptionProfile) -> String {
+    match sub.expire_at {
+        Some(dt) => {
+            let secs = (dt - Utc::now()).num_seconds();
+            if secs <= 0 {
+                "0d".to_owned()
+            } else {
+                format!("{}d", (secs + 86_399) / 86_400)
+            }
+        }
+        None => "∞".to_owned(),
+    }
+}
+
+fn format_remark(template: &str, ib: &InboundRecord, tr: &Value, sub: &SubscriptionProfile, status: &str) -> String {
+    let left = if sub.traffic_limit_bytes <= 0 {
+        "Unlimited".to_owned()
+    } else {
+        format_gb_label(sub.traffic_limit_bytes.saturating_sub(sub.traffic_used_bytes).max(0))
+    };
+    let transport = tr
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("tcp");
+    template
+        .replace("{USERNAME}", &sub.username)
+        .replace("{DATA_LIMIT}", &format_gb_label(sub.traffic_limit_bytes))
+        .replace("{DATA_LEFT}", &left)
+        .replace("{DAYS_LEFT}", &format_days_left(sub))
+        .replace("{PROTOCOL}", &ib.protocol)
+        .replace("{TRANSPORT}", transport)
+        .replace("{STATUS}", status)
+}
+
+fn apply_with_address(
     ib: &InboundRecord,
     p: &Profile,
     sub: &SubscriptionProfile,
+    status: &str,
     index: usize,
+    address: &str,
 ) -> InboundRecord {
     let mut item = ib.clone();
     let mut rng = rand::thread_rng();
-    let Some(address) = p.addresses.choose(&mut rng) else {
-        item.is_enabled = false;
-        return item;
-    };
-    item.share_host_override = Some(address.clone());
+    item.share_host_override = Some(address.to_owned());
     "custom".clone_into(&mut item.share_address_strategy);
     item.port = p.port.unwrap_or(ib.port);
     item.sub_sort_order = i32::MIN.saturating_add(i32::try_from(index).unwrap_or(i32::MAX));
-    let label = p
-        .remark
-        .replace("{USERNAME}", &sub.username)
-        .replace("{DATA_LIMIT}", &sub.traffic_limit_bytes.to_string())
-        .replace("{PROTOCOL}", &ib.protocol);
-    item.remark = label;
     let mut tls = object(&ib.tls_json);
     let mut tr = object(&ib.transport_json);
+    item.remark = format_remark(&p.remark, ib, &tr, sub, status);
     if let Some(sni) = p.sni.choose(&mut rng) {
         tls["server_names"] = json!([sni]);
         tls["server_name"] = json!(sni);
     }
-    if !p.security.is_empty() && tls["security"] != "reality" && tls.get("public_key").is_none() {
+    let is_reality = tls["security"] == "reality" || tls.get("public_key").is_some();
+    if !p.security.is_empty() && !is_reality {
         tls["security"] = json!(p.security);
         tls["enabled"] = json!(p.security == "tls");
+    }
+    if p.allow_insecure && !is_reality {
+        tls["allow_insecure"] = json!(true);
     }
     if !p.fingerprint.is_empty() {
         tls["fingerprint"] = json!(p.fingerprint);
@@ -254,9 +311,18 @@ fn apply(
     if !p.service_name.is_empty() {
         tr["service_name"] = json!(p.service_name);
     }
+    if !p.xhttp_mode.is_empty() {
+        tr["mode"] = json!(p.xhttp_mode);
+    }
+    if !p.extra.trim().is_empty()
+        && let Ok(extra_val) = serde_json::from_str::<Value>(p.extra.trim())
+        && extra_val.is_object()
+    {
+        tr["extra"] = extra_val;
+    }
     if p.use_sni_as_host {
         let sni = crate::config_gen::parse_csv_or_array(&tls, "server_names", "server_name");
-        tr["host"] = json!(sni.first().unwrap_or(address));
+        tr["host"] = json!(sni.first().map_or(address, String::as_str));
     } else if let Some(host) = p.http_hosts.choose(&mut rng) {
         tr["host"] = json!(host);
     }
@@ -265,12 +331,29 @@ fn apply(
     item
 }
 
+fn apply(
+    ib: &InboundRecord,
+    p: &Profile,
+    sub: &SubscriptionProfile,
+    status: &str,
+    index: usize,
+) -> InboundRecord {
+    let mut rng = rand::thread_rng();
+    let Some(address) = p.addresses.choose(&mut rng) else {
+        let mut item = ib.clone();
+        item.is_enabled = false;
+        return item;
+    };
+    apply_with_address(ib, p, sub, status, index, address)
+}
+
 pub fn expand(
     visible: &mut Vec<InboundRecord>,
     before: usize,
     node: Uuid,
     catalog: &Catalog,
     sub: &SubscriptionProfile,
+    status: &str,
     seen: &mut HashSet<Uuid>,
 ) {
     if catalog.hosts.is_empty() {
@@ -285,10 +368,10 @@ pub fn expand(
                 managed = true;
                 let p = &h.profile;
                 if !p.disabled
-                    && (p.statuses.is_empty() || p.statuses.contains(&sub.status))
+                    && (p.statuses.is_empty() || p.statuses.iter().any(|s| s == status))
                     && seen.insert(h.id)
                 {
-                    visible.push(apply(&ib, p, sub, index));
+                    visible.push(apply(&ib, p, sub, status, index));
                 }
             }
         }
@@ -296,4 +379,214 @@ pub fn expand(
             visible.push(ib);
         }
     }
+}
+
+pub fn expand_status_notices(
+    inbounds: &[InboundRecord],
+    catalog: &Catalog,
+    sub: &SubscriptionProfile,
+    status: &str,
+) -> Vec<InboundRecord> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, h) in catalog.hosts.iter().enumerate() {
+        let p = &h.profile;
+        if p.disabled || p.statuses.is_empty() || !p.statuses.iter().any(|s| s == status) {
+            continue;
+        }
+        let Some(ib_id) = h.inbound_id else {
+            continue;
+        };
+        let Some(ib) = inbounds.iter().find(|i| i.id == ib_id && supported(i)) else {
+            continue;
+        };
+        if seen.insert(h.id) {
+            let mut item = apply(ib, p, sub, status, index);
+            item.is_enabled = true;
+            item.allow_all_users = true;
+            out.push(item);
+        }
+    }
+    out
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewPublishedItem {
+    pub host_id: Option<Uuid>,
+    pub inbound_id: Uuid,
+    pub inbound_tag: String,
+    pub remark: String,
+    pub protocol: String,
+    pub address: String,
+    pub port: u16,
+    pub uri: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewExcludedItem {
+    pub host_id: Option<Uuid>,
+    pub inbound_id: Option<Uuid>,
+    pub inbound_tag: String,
+    pub remark: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HostPreviewResponse {
+    pub user_id: Uuid,
+    pub username: String,
+    pub effective_status: String,
+    pub online_nodes: u32,
+    pub published: Vec<PreviewPublishedItem>,
+    pub excluded: Vec<PreviewExcludedItem>,
+}
+
+fn build_excluded_preview(
+    catalog: &Catalog,
+    published_host_ids: &HashSet<Uuid>,
+    all_inbounds: &[InboundRecord],
+    bindings: &[didvan_shared::UserInboundBinding],
+    assigned_nodes: &[Uuid],
+    user_id: Uuid,
+    eff_status: &str,
+) -> Vec<PreviewExcludedItem> {
+    let mut excluded = Vec::new();
+    for h in &catalog.hosts {
+        if published_host_ids.contains(&h.id) {
+            continue;
+        }
+        let ib = h
+            .inbound_id
+            .and_then(|id| all_inbounds.iter().find(|i| i.id == id));
+        let tag = ib.map_or_else(|| "—".to_owned(), |i| i.tag.clone());
+        let reason = if h.profile.disabled {
+            "disabled_host"
+        } else if ib.is_none() {
+            "missing_inbound"
+        } else if !h.profile.statuses.is_empty()
+            && !h.profile.statuses.iter().any(|s| s == eff_status)
+        {
+            "status_mismatch"
+        } else if !matches!(eff_status, "active" | "on_hold") {
+            "user_inactive"
+        } else if let Some(ib_ref) = ib {
+            if !ib_ref.is_enabled {
+                "inbound_disabled"
+            } else if !crate::config_gen::is_user_allowed_on_inbound(ib_ref, user_id, bindings) {
+                "user_not_permitted"
+            } else if h
+                .legacy_node_id
+                .is_some_and(|nid| !assigned_nodes.contains(&nid))
+            {
+                "legacy_node_mismatch"
+            } else {
+                "node_offline_or_unconfirmed"
+            }
+        } else {
+            "missing_inbound"
+        };
+        excluded.push(PreviewExcludedItem {
+            host_id: Some(h.id),
+            inbound_id: h.inbound_id,
+            inbound_tag: tag,
+            remark: h.profile.remark.clone(),
+            reason: reason.to_owned(),
+        });
+    }
+    excluded
+}
+
+pub async fn preview(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    req_host: Option<ReqHost>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<HostPreviewResponse>, ApiError> {
+    auth.require_permission(&state, "hosts", false).await?;
+    let user = state
+        .db
+        .get_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
+    let sub = state
+        .db
+        .get_subscription_by_token(&user.sub_token)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Subscription not found".into()))?;
+    let eff_status = super::subscriptions::effective_status(&sub);
+    let catalog = state.db.host_catalog().await?;
+    let all_inbounds = state.db.list_inbounds().await?;
+    let bindings = state.db.list_all_user_inbound_bindings().await?;
+    let panel_host = super::subscriptions::resolve_panel_host(
+        req_host.as_ref().map(|h| h.0.as_str()),
+        &headers,
+        &uri,
+    );
+    let (mut effective_inbounds, online_nodes) =
+        super::subscriptions::resolve_subscription_inbounds(&state, &sub, eff_status).await?;
+    if matches!(eff_status, "active" | "on_hold") {
+        effective_inbounds.retain(|ib| {
+            ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib, sub.id, &bindings)
+        });
+    }
+    let uris = crate::share_uri::build_share_uris(
+        &panel_host,
+        None,
+        &sub,
+        &effective_inbounds,
+        &bindings,
+    );
+    let mut published = Vec::new();
+    for (ib, item) in effective_inbounds.iter().zip(uris.iter()) {
+        let host_id = catalog
+            .hosts
+            .iter()
+            .find(|h| {
+                h.inbound_id == Some(ib.id)
+                    && !h.profile.disabled
+                    && h.profile
+                        .addresses
+                        .iter()
+                        .any(|a| ib.share_host_override.as_deref() == Some(a.as_str()))
+            })
+            .map(|h| h.id);
+        published.push(PreviewPublishedItem {
+            host_id,
+            inbound_id: ib.id,
+            inbound_tag: ib.tag.clone(),
+            remark: if ib.remark.trim().is_empty() {
+                item.tag.clone()
+            } else {
+                ib.remark.clone()
+            },
+            protocol: ib.protocol.clone(),
+            address: ib
+                .share_host_override
+                .clone()
+                .unwrap_or_else(|| panel_host.clone()),
+            port: ib.port,
+            uri: item.uri.clone(),
+        });
+    }
+    let published_host_ids: HashSet<Uuid> = published.iter().filter_map(|p| p.host_id).collect();
+    let assigned_nodes = state.db.user_nodes(sub.id).await?;
+    let excluded = build_excluded_preview(
+        &catalog,
+        &published_host_ids,
+        &all_inbounds,
+        &bindings,
+        &assigned_nodes,
+        sub.id,
+        eff_status,
+    );
+    Ok(Json(HostPreviewResponse {
+        user_id: sub.id,
+        username: sub.username,
+        effective_status: eff_status.to_owned(),
+        online_nodes,
+        published,
+        excluded,
+    }))
 }

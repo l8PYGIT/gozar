@@ -84,7 +84,7 @@ export function UsersPage() {
     try {
       localStorage.setItem("didvan_users_page_size", String(val));
     } catch {
-      // ignore storage errors
+      return;
     }
   };
   const [togglingStatusIds, setTogglingStatusIds] = useState<Record<string, boolean>>({});
@@ -412,13 +412,13 @@ export function UsersPage() {
         <button
           type="button"
           onClick={() => { setStatusFilter("online"); setPage(1); }}
-          className="text-start rounded-lg border border-[#6E6E6E]/25 bg-[#161616] px-3 py-2.5 hover:border-emerald-500/60 transition-colors cursor-pointer"
+          className="text-start rounded-lg border border-[#6E6E6E]/25 bg-[#161616] px-3 py-2.5 hover:border-[#007BB5] transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-1.5 text-[11px] text-[#6E6E6E]">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-[#007BB5] animate-pulse" />
             {t("users.onlineNow")}
           </div>
-          <div className="text-lg font-semibold font-mono tabular-nums text-emerald-400 mt-0.5">{userStats.online}</div>
+          <div className="text-lg font-semibold font-mono tabular-nums text-[#007BB5] mt-0.5">{userStats.online}</div>
         </button>
         <button
           type="button"
@@ -528,20 +528,41 @@ export function UsersPage() {
             transition={{ duration: 0.16, ease: EASE_OUT }}
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#242424] border border-[#007BB5] px-4 py-2.5 text-xs"
           >
-            <span className="font-mono text-[#FDFDFD]">{selectedIds.size} {t("users.selected")}</span>
-            {fleet.superAdmin&&<ManageClients ids={Array.from(selectedIds)} fa={fleet.fa}/>}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="primary" onClick={() => runBulk("enable")}>
-                <CheckCircle2 className="h-3.5 w-3.5" /> {t("users.enable")}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => runBulk("disable")}>
-                <PauseCircle className="h-3.5 w-3.5" /> {t("users.disable")}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => runBulk("reset_traffic")}>
-                <RotateCcw className="h-3.5 w-3.5" /> {t("users.resetTraffic")}
-              </Button>
-              <ConfirmAction label={t("users.delete")} description={String(selectedIds.size)+(fleet.fa?" کاربر و اشتراک‌های آن‌ها حذف می‌شوند.":" clients and their subscriptions will be deleted.")} run={()=>runBulk("delete")}/>
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+              <span className="font-mono font-semibold text-[#FDFDFD]">
+                {selectedIds.size} {t("users.selected")}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => runBulk("enable")}>
+                  <CheckCircle2 className="h-3.5 w-3.5" /> {t("users.enable")}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => runBulk("disable")}>
+                  <PauseCircle className="h-3.5 w-3.5" /> {t("users.disable")}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => runBulk("reset_traffic")}>
+                  <RotateCcw className="h-3.5 w-3.5" /> {t("users.resetTraffic")}
+                </Button>
+                <ConfirmAction
+                  label={t("users.delete")}
+                  description={
+                    String(selectedIds.size) +
+                    (fleet.fa
+                      ? " کاربر و اشتراک‌های آن‌ها حذف می‌شوند."
+                      : " clients and their subscriptions will be deleted.")
+                  }
+                  run={() => runBulk("delete")}
+                />
+              </div>
             </div>
+            <ManageClients
+              ids={Array.from(selectedIds)}
+              fa={fleet.fa}
+              superAdmin={fleet.superAdmin}
+              onDone={() => {
+                setSelectedIds(new Set());
+                void refetch();
+              }}
+            />
           </motion.div>
         )}
       </AnimatePresence>
@@ -575,24 +596,23 @@ export function UsersPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
+                        <Switch
+                          size="sm"
                           checked={selectedIds.has(u.id)}
-                          onChange={() => toggleSelect(u.id)}
+                          onCheckedChange={() => toggleSelect(u.id)}
                           aria-label={`Select ${u.username}`}
-                          className="h-4 w-4 shrink-0 rounded border border-[#6E6E6E]/50 bg-[#1D1D1D] accent-[#007BB5] cursor-pointer"
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               title={u.online ? `${t("users.onlineNow")} (${u.active_connections ?? 1})` : t("users.offline")}
-                              className={`h-2 w-2 shrink-0 rounded-full ${u.online ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" : "bg-[#6E6E6E]/40"}`}
+                              className={`h-2 w-2 shrink-0 rounded-full ${u.online ? "bg-[#007BB5]" : "bg-[#6E6E6E]/40"}`}
                             />
                             <span className="font-medium text-sm text-[#FDFDFD] truncate">{u.username}</span>
                             {u.online && (u.active_connections ?? 0) > 0 && (
-                              <span className="text-[10px] font-mono text-emerald-400/90 shrink-0">
-                                {u.active_connections} {fleet.fa?"اتصال":"connections"}
-                              </span>
+                              <Badge tone="blue" className="px-1.5 py-0 text-[10px] font-mono shrink-0">
+                                {u.active_connections} {fleet.fa ? "اتصال" : "conn"}
+                              </Badge>
                             )}
                           </div>
                           {u.email && <div className="text-[11px] text-[#6E6E6E] truncate">{u.email}</div>}
@@ -610,7 +630,7 @@ export function UsersPage() {
                     </div>
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px] font-mono text-[#FDFDFD]/85">
-                        <span>
+                        <span dir="ltr">
                           {formatBytes(u.traffic_used_bytes)} /{" "}
                           {u.traffic_limit_bytes > 0 ? formatBytes(u.traffic_limit_bytes) : t("users.unlimited")}
                         </span>
@@ -663,18 +683,17 @@ export function UsersPage() {
             )}
           </div>
           <div className="hidden md:block overflow-x-auto">
-          <table className="w-full min-w-[860px] text-xs text-start">
+          <table className="w-full text-xs text-start">
             <thead className="text-[#6E6E6E] border-b border-[#6E6E6E]/25">
               <tr>
                 <th className="px-2 py-2.5 w-10">
-                  <input
-                    type="checkbox"
+                  <Switch
+                    size="sm"
                     checked={filtered.length > 0 && selectedIds.size === filtered.length}
-                    onChange={(e) =>
-                      setSelectedIds(e.target.checked ? new Set(filtered.map((u) => u.id)) : new Set())
+                    onCheckedChange={(checked) =>
+                      setSelectedIds(checked ? new Set(filtered.map((u) => u.id)) : new Set())
                     }
                     aria-label={t("users.selectAll")}
-                    className="h-4 w-4 rounded border border-[#6E6E6E]/50 bg-[#161616] accent-[#007BB5] cursor-pointer"
                   />
                 </th>
                 <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colClient")}</th>
@@ -710,25 +729,24 @@ export function UsersPage() {
                   return (
                     <tr key={u.id} className="hover:bg-[#161616]/60 transition-[background-color] duration-100">
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <input
-                          type="checkbox"
+                        <Switch
+                          size="sm"
                           checked={selectedIds.has(u.id)}
-                          onChange={() => toggleSelect(u.id)}
+                          onCheckedChange={() => toggleSelect(u.id)}
                           aria-label={`Select ${u.username}`}
-                          className="h-4 w-4 rounded border border-[#6E6E6E]/50 bg-[#161616] accent-[#007BB5] cursor-pointer"
                         />
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <span
                             title={u.online ? `${t("users.onlineNow")} (${u.active_connections ?? 1})` : t("users.offline")}
-                            className={`h-2 w-2 shrink-0 rounded-full ${u.online ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" : "bg-[#6E6E6E]/40"}`}
+                            className={`h-2 w-2 shrink-0 rounded-full ${u.online ? "bg-[#007BB5]" : "bg-[#6E6E6E]/40"}`}
                           />
                           <span className="font-medium text-[#FDFDFD]">{u.username}</span>
                           {u.online && (u.active_connections ?? 0) > 0 && (
-                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-400">
-                              {u.active_connections} {fleet.fa?"اتصال":"connections"}
-                            </span>
+                            <Badge tone="blue" className="px-1.5 py-0 text-[10px] font-mono">
+                              {u.active_connections} {fleet.fa ? "اتصال" : "conn"}
+                            </Badge>
                           )}
                         </div>
                         {u.email && <div className="text-[11px] text-[#6E6E6E]">{u.email}</div>}
@@ -757,9 +775,9 @@ export function UsersPage() {
                           <Badge tone={tone}>{t(`status.${u.status}`)}</Badge>
                         </div>
                       </td>
-                      <td className="px-3 py-3 min-w-[170px]">
+                      <td className="px-3 py-3 min-w-[140px]">
                         <div className="space-y-1">
-                          <div className="font-mono text-[11px] text-[#FDFDFD]/90">
+                          <div dir="ltr" className="font-mono text-[11px] text-[#FDFDFD]/90 w-fit">
                             {formatBytes(u.traffic_used_bytes)} /{" "}
                             {u.traffic_limit_bytes > 0 ? formatBytes(u.traffic_limit_bytes) : t("users.unlimited")}
                           </div>

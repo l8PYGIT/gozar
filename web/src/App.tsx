@@ -176,6 +176,11 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
   }, [authStatus?.csrf_token]);
 
   const authenticated = Boolean(authStatus?.authenticated && authStatus.admin);
+  const { data: myPerms } = useQuery({
+    queryKey: ["auth-permissions"],
+    queryFn: api.myPermissions,
+    enabled: authenticated,
+  });
   const telemetry = useTelemetry(authenticated);
   const core = useCoreActions(authenticated, pathname === "/");
 
@@ -217,6 +222,11 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     }
   };
 
+  const hasPerm = (section: string) =>
+    authStatus.admin?.role === "super_admin" ||
+    myPerms?.permissions?.[section] === "read" ||
+    myPerms?.permissions?.[section] === "write";
+
   const renderPage = () => {
     if (pathname === "/inbounds") return <InboundsPage />;
     if (pathname === "/groups") return <GroupsPage />;
@@ -227,8 +237,8 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     if (pathname === "/subscriptions") return <SubscriptionsPage />;
     if (pathname === "/users") return <UsersPage />;
     if (pathname === "/nodes") return <NodesPage />;
-    if (pathname === "/cores" && authStatus.admin?.role === "super_admin") return <CoresPage />;
-    if (pathname === "/hosts" && authStatus.admin?.role === "super_admin") return <HostsPage />;
+    if (pathname === "/cores" && hasPerm("cores")) return <CoresPage />;
+    if (pathname === "/hosts" && hasPerm("hosts")) return <HostsPage />;
     if (pathname === "/workers" && authStatus.admin?.role === "super_admin") return <WorkersPage />;
     if (pathname === "/operations") return <OperationsPage />;
     if (pathname === "/system") return <SystemPage />;
@@ -252,6 +262,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
         latestHost={telemetry.latestHost}
         hostHistory={telemetry.hostHistory}
         zurvanMetrics={telemetry.zurvanMetrics}
+        onNavigate={navigateTo}
       />
     );
   };
@@ -261,6 +272,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
       <AppShell
         currentPath={pathname}
         admin={authStatus.admin}
+        permissions={myPerms?.permissions}
         wsConnected={telemetry.connected}
         onNavigate={navigateTo}
         onOpenCommand={() => setCmdOpen(true)}

@@ -5,14 +5,13 @@ use axum::{
     http::StatusCode,
 };
 use didvan_db::cores::CoreProfile;
-use didvan_shared::AdminRole;
 use uuid::Uuid;
 
 pub async fn list(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<Vec<CoreProfile>>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "cores", false).await?;
     Ok(Json(state.db.cores().await?))
 }
 
@@ -21,8 +20,16 @@ pub async fn save(
     auth: AuthContext,
     Json(mut core): Json<CoreProfile>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "cores", true).await?;
     let _lock = state.config_lock.lock().await;
+    let previous_nodes: Vec<Uuid> = state
+        .db
+        .cores()
+        .await?
+        .into_iter()
+        .find(|c| c.id == core.id)
+        .map(|c| c.node_ids)
+        .unwrap_or_default();
     let nodes = state.db.list_nodes().await?;
     let inputs = state.db.list_inbounds().await?;
     core.node_ids.sort_unstable();
@@ -52,6 +59,10 @@ pub async fn save(
             "Name in use, node already assigned or stale revision".into(),
         ));
     }
+    for node_id in previous_nodes.into_iter().chain(core.node_ids) {
+        state.applied.remove(&node_id);
+        state.pending.remove(&node_id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -60,7 +71,7 @@ pub async fn remove(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "cores", true).await?;
     let _lock = state.config_lock.lock().await;
     if !state.db.delete_core(id).await? {
         return Err(ApiError::Conflict("Detach all nodes first".into()));

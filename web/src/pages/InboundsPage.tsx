@@ -1,5 +1,6 @@
 import {ConfirmAction} from "@/components/confirm-action";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Copy,
   Network,
@@ -17,7 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import {hostQuery,standard} from "@/lib/hosts";
 import {useFleet} from "@/components/fleet";
 import {AppSelect} from "@/components/ui/select";
-import {getBasePath, proxyApi, type InboundRecord } from "@/lib/api";
+import { proxyApi, type InboundRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatLabel } from "@/lib/utils";
@@ -44,6 +45,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function InboundsPage() {
+  const navigate = useNavigate();
   const { data: inbounds, refetch } = useQuery({
     queryKey: ["inbounds"],
     queryFn: proxyApi.listInbounds,
@@ -283,7 +285,18 @@ export function InboundsPage() {
                           {fleet.admin&&<div className="flex flex-wrap gap-2 mt-1 text-xs">
                             {fleet.items.filter(n=>fleet.row(n.id)?.inbound_ids.includes(ib.id)).map(n=><span key={n.id}>{n.name}</span>)}
                             {groups.data?.filter(g=>g.inbound_ids.includes(ib.id)).map(g=><Badge key={g.id} tone={g.is_disabled?"orange":"grey"}>{g.name}</Badge>)}
-                            {fleet.superAdmin&&standard(ib)&&<a className="underline underline-offset-4" href={getBasePath()+"/hosts?inbound="+ib.id}>{fleet.fa?"هاست‌ها":"Hosts"} · {hosts.data?.hosts.filter(h=>h.inbound_id===ib.id).length??"—"}</a>}
+                            {fleet.superAdmin && standard(ib) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void navigate({ to: "/hosts", search: { inbound: ib.id } as never })
+                                }
+                                className="border-0 bg-transparent p-0 text-[#007BB5] hover:underline underline-offset-4 cursor-pointer font-medium"
+                              >
+                                {fleet.fa ? "هاست‌ها" : "Hosts"} ·{" "}
+                                {hosts.data?.hosts.filter((h) => h.inbound_id === ib.id).length ?? "—"}
+                              </button>
+                            )}
                           </div>}
                         </td>
                         <td className="px-4 py-3 font-mono font-medium text-[#FDFDFD]">

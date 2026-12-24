@@ -118,6 +118,18 @@ pub async fn auth_status(
     }))
 }
 
+pub async fn my_permissions(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let permissions = auth.effective_permissions(&state).await?;
+    Ok(Json(serde_json::json!({
+        "is_super_admin": auth.admin.role == AdminRole::SuperAdmin,
+        "role": auth.admin.role.as_str(),
+        "permissions": permissions,
+    })))
+}
+
 pub async fn setup_super_admin(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,

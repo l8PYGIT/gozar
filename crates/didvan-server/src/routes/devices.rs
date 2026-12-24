@@ -8,7 +8,6 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
-use didvan_shared::AdminRole;
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -24,7 +23,7 @@ pub async fn activity(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "subscriptions", false).await?;
     Ok(Json(state.db.subscription_activity(id).await?))
 }
 pub async fn update(
@@ -33,7 +32,7 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(edit): Json<Update>,
 ) -> Result<Json<Value>, ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
+    auth.require_permission(&state, "subscriptions", true).await?;
     if edit.limit.is_some_and(|v| v > 1000) {
         return Err(ApiError::BadRequest("Maximum 1000 devices".into()));
     }

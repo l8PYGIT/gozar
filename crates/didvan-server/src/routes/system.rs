@@ -93,6 +93,10 @@ pub async fn create_backup(
     let nodes = state.db.list_nodes().await?;
     let hosts = state.db.host_catalog().await?;
     let presets = state.db.list_plan_presets().await?;
+    let inbound_groups = state.db.list_inbound_groups().await?;
+    let core_profiles = state.db.cores().await?;
+    let access_profiles = state.db.access_profiles().await?;
+    let client_templates = super::templates::read(&state).await.unwrap_or_default();
 
     let bundle = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -104,6 +108,10 @@ pub async fn create_backup(
         "nodes": nodes,
         "hosts": hosts,
         "presets": presets,
+        "inbound_groups": inbound_groups,
+        "core_profiles": core_profiles,
+        "access_profiles": access_profiles,
+        "client_templates": client_templates,
     });
     let plain = serde_json::to_string(&bundle).map_err(|e| ApiError::Internal(e.to_string()))?;
     let encrypted_payload = state
@@ -959,6 +967,75 @@ pub async fn restore_backup(
         if !state.db.save_catalog(&current).await? {
             return Err(ApiError::Conflict("Host catalog changed".into()));
         }
+    }
+    if let Some(items) = parsed.get("inbound_groups").and_then(Value::as_array) {
+        for item in items {
+            let Some(name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let is_disabled = item
+                .get("is_disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let inbound_ids: Vec<Uuid> = item
+                .get("inbound_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|old_id| remap.get(old_id).copied())
+                .collect();
+            let req_group = didvan_shared::UpsertInboundGroupRequest {
+                name: name.to_owned(),
+                description,
+                inbound_ids,
+                user_ids: Some(Vec::new()),
+                is_disabled: Some(is_disabled),
+            };
+            let _ = state.db.create_inbound_group(&req_group).await;
+        }
+    }
+    if let Some(items) = parsed.get("core_profiles").and_then(Value::as_array) {
+        for item in items {
+            let Ok(mut core) = serde_json::from_value::<didvan_db::cores::CoreProfile>(item.clone()) else {
+                continue;
+            };
+            core.revision = 0;
+            core.inbound_ids = core
+                .inbound_ids
+                .into_iter()
+                .filter_map(|id| remap.get(&id.to_string()).copied())
+                .collect();
+            core.node_ids = core
+                .node_ids
+                .into_iter()
+                .filter_map(|id| remap.get(&id.to_string()).copied())
+                .collect();
+            if !core.inbound_ids.is_empty() {
+                let _ = state.db.save_core(&core).await;
+            }
+        }
+    }
+    if let Some(items) = parsed.get("access_profiles").and_then(Value::as_array) {
+        for item in items {
+            let Ok(mut profile) = serde_json::from_value::<didvan_db::management::AccessProfile>(item.clone()) else {
+                continue;
+            };
+            profile.admins.clear();
+            let _ = state.db.save_access(&profile).await;
+        }
+    }
+    if let Some(raw_tpl) = parsed.get("client_templates")
+        && let Ok(tpls) = serde_json::from_value::<Vec<super::templates::Template>>(raw_tpl.clone())
+        && !tpls.is_empty()
+        && let Ok(encoded) = serde_json::to_string(&tpls)
+    {
+        let _ = state.db.set_setting("client_templates", &encoded).await;
     }
     drop(guard);
     if let Some(items) = parsed.get("presets").and_then(Value::as_array) {

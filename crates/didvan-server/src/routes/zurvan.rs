@@ -474,3 +474,193 @@ pub async fn list_revisions(
     let revisions = state.db.list_config_revisions(50).await?;
     Ok(Json(revisions))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct LogQuery {
+    pub level: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn recent_logs(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<Vec<didvan_shared::StreamLogEntry>>, ApiError> {
+    auth.require_permission(&state, "monitoring", false).await?;
+    let limit = query.limit.unwrap_or(150);
+    Ok(Json(state.events.recent_logs(query.level.as_deref(), limit)))
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct GeoFileEntry {
+    pub tag: String,
+    pub format: String,
+    pub source_type: String,
+    pub source_url: Option<String>,
+    pub local_path: String,
+    pub rule_count: i64,
+    pub exists: bool,
+    pub size_bytes: u64,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct NodeVersionEntry {
+    pub node_id: uuid::Uuid,
+    pub node_name: String,
+    pub status: String,
+    pub agent_version: Option<String>,
+    pub core_version: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct GeoFilesResponse {
+    pub local_core_version: String,
+    pub binary_path: String,
+    pub rule_sets: Vec<GeoFileEntry>,
+    pub node_versions: Vec<NodeVersionEntry>,
+}
+
+pub async fn geofiles_status(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<GeoFilesResponse>, ApiError> {
+    auth.require_permission(&state, "core", false).await?;
+    let status = state.zurvan.status().await;
+    let local_core_version = if let Some(health) = status.health {
+        health.version
+    } else {
+        match state.zurvan.cli.run_args(&["--version"]).await {
+            Ok(out) if out.success && !out.stdout.trim().is_empty() => out.stdout.trim().to_owned(),
+            _ => "not detected".to_owned(),
+        }
+    };
+    let sets = state.db.list_rule_sets().await?;
+    let mut rule_sets = Vec::with_capacity(sets.len());
+    for rs in sets {
+        let meta = tokio::fs::metadata(&rs.local_path).await.ok();
+        let exists = meta.is_some();
+        let size_bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
+        let updated_at = meta
+            .and_then(|m| m.modified().ok())
+            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+        rule_sets.push(GeoFileEntry {
+            tag: rs.tag,
+            format: rs.format,
+            source_type: rs.source_type,
+            source_url: rs.source_url,
+            local_path: rs.local_path,
+            rule_count: rs.rule_count,
+            exists,
+            size_bytes,
+            updated_at,
+        });
+    }
+    let nodes = state.db.list_nodes().await?;
+    let mut node_versions = Vec::new();
+    for node in nodes.into_iter().filter(|n| !n.is_local) {
+        let samples = state.db.samples(node.id).await.unwrap_or_default();
+        let latest = samples.last();
+        node_versions.push(NodeVersionEntry {
+            node_id: node.id,
+            node_name: node.name,
+            status: node.status,
+            agent_version: latest
+                .and_then(|v| v.get("agent"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            core_version: latest
+                .and_then(|v| v.get("core"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    Ok(Json(GeoFilesResponse {
+        local_core_version,
+        binary_path: status.binary_path,
+        rule_sets,
+        node_versions,
+    }))
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct RefreshGeoFilesResponse {
+    pub refreshed: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+pub async fn refresh_geofiles(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<RefreshGeoFilesResponse>, ApiError> {
+    auth.require_permission(&state, "core", true).await?;
+    let sets = state.db.list_rule_sets().await?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let mut refreshed = 0usize;
+    let mut skipped = 0usize;
+    let mut errors = Vec::new();
+    for rs in sets {
+        let Some(url_str) = rs.source_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(url) = reqwest::Url::parse(url_str) else {
+            errors.push(format!("{}: invalid URL", rs.tag));
+            continue;
+        };
+        if !matches!(url.scheme(), "https" | "http") {
+            errors.push(format!("{}: unsupported scheme", rs.tag));
+            continue;
+        }
+        let host_ok = url.host_str().is_some_and(|h| {
+            let lower = h.to_ascii_lowercase();
+            let tld = lower.rsplit('.').next().unwrap_or("");
+            if lower == "localhost" || matches!(tld, "localhost" | "local" | "internal") {
+                return false;
+            }
+            match lower
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+            {
+                Ok(std::net::IpAddr::V4(v4)) => {
+                    !v4.is_loopback() && !v4.is_private() && !v4.is_link_local()
+                }
+                Ok(std::net::IpAddr::V6(v6)) => !v6.is_loopback(),
+                Err(_) => true,
+            }
+        });
+        if !host_ok {
+            errors.push(format!("{}: private or local URL blocked", rs.tag));
+            continue;
+        }
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
+                    if let Some(parent) = std::path::Path::new(&rs.local_path).parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    if let Err(e) = tokio::fs::write(&rs.local_path, &bytes).await {
+                        errors.push(format!("{}: {e}", rs.tag));
+                    } else {
+                        refreshed += 1;
+                    }
+                }
+                Ok(_) => errors.push(format!("{}: file exceeds 20 MiB limit", rs.tag)),
+                Err(e) => errors.push(format!("{}: {e}", rs.tag)),
+            },
+            Ok(resp) => errors.push(format!("{}: HTTP {}", rs.tag, resp.status())),
+            Err(e) => errors.push(format!("{}: {e}", rs.tag)),
+        }
+    }
+    Ok(Json(RefreshGeoFilesResponse {
+        refreshed,
+        skipped,
+        errors,
+    }))
+}

@@ -40,6 +40,10 @@ async fn test_app() -> axum::Router {
         .route(
             "/api/v1/users",
             axum::routing::post(|| async { axum::Json(serde_json::json!({"ok":true})) }),
+        )
+        .route(
+            "/api/v1/users/{id}",
+            axum::routing::delete(|| async { axum::Json(serde_json::json!({"removed":true})) }),
         );
     let dir = tempfile::tempdir().unwrap_or_else(|_| unreachable!());
     let config = dir.path().join("test.toml");
@@ -915,5 +919,269 @@ async fn catalog_publication_and_concurrency() -> Result<(), Box<dyn std::error:
     );
     data["hosts"][0]["profile"]["addresses"] = json!(["bad/path"]);
     call(Method::PUT, "hosts", data, StatusCode::BAD_REQUEST).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn pasarguard_parity_preview_rbac_bulk_probe_and_backup()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let app = test_app().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let call = async |method: Method,
+                      path: &str,
+                      data: Value,
+                      status: StatusCode|
+           -> Result<Value, Box<dyn std::error::Error>> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/api/v1/{path}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &login.csrf_token)
+                    .body(Body::from(data.to_string()))?,
+            )
+            .await?;
+        let actual = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(actual, status, "{body:?}");
+        Ok(if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body)?
+        })
+    };
+
+    let ib = call(
+        Method::POST,
+        "inbounds",
+        json!({"tag":"eu-xhttp","protocol":"vless","listen":"0.0.0.0","port":443,"settings_json":"{}","tls_json":"{\"security\":\"tls\",\"enabled\":true}","transport_json":"{\"type\":\"xhttp\",\"path\":\"/edge\"}","sniff_enabled":false,"allow_all_users":true,"is_enabled":true}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let sub = call(
+        Method::POST,
+        "subscriptions",
+        json!({"username":"bob","traffic_limit_gb":20,"expire_days":15,"ip_limit":2}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let user_id = sub["id"].as_str().ok_or("missing user id")?;
+    let active_host_id = uuid::Uuid::new_v4();
+    let disabled_host_id = uuid::Uuid::new_v4();
+    let expired_host_id = uuid::Uuid::new_v4();
+    call(
+        Method::PUT,
+        "hosts",
+        json!({
+            "version": 0,
+            "hosts": [
+                {
+                    "id": active_host_id,
+                    "inbound_id": ib["id"],
+                    "profile": {
+                        "remark": "EU · {USERNAME} · {DATA_LEFT}",
+                        "addresses": ["eu1.example.com", "eu2.example.com"],
+                        "port": 8443,
+                        "allow_insecure": true,
+                        "xhttp_mode": "packet-up",
+                        "statuses": ["active"]
+                    }
+                },
+                {
+                    "id": disabled_host_id,
+                    "inbound_id": ib["id"],
+                    "profile": {
+                        "remark": "Disabled Host",
+                        "addresses": ["off.example.com"],
+                        "disabled": true
+                    }
+                },
+                {
+                    "id": expired_host_id,
+                    "inbound_id": ib["id"],
+                    "profile": {
+                        "remark": "Renew Notice · {USERNAME}",
+                        "addresses": ["renew.example.com"],
+                        "statuses": ["expired"]
+                    }
+                }
+            ]
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let preview = call(
+        Method::GET,
+        &format!("hosts/preview/{user_id}"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(preview["effective_status"], "active");
+    assert_eq!(preview["published"].as_array().map(Vec::len), Some(1));
+    let published_uri = preview["published"][0]["uri"].as_str().ok_or("missing uri")?;
+    assert!(published_uri.contains("mode=packet-up"));
+    assert!(published_uri.contains("allowInsecure=1"));
+    let excluded = preview["excluded"].as_array().ok_or("missing excluded")?;
+    assert_eq!(excluded.len(), 2);
+    assert!(excluded.iter().any(|e| e["reason"] == "disabled_host"));
+    assert!(excluded.iter().any(|e| e["reason"] == "status_mismatch"));
+
+    call(
+        Method::PUT,
+        &format!("users/{user_id}"),
+        json!({"status":"expired"}),
+        StatusCode::OK,
+    )
+    .await?;
+    let token = sub["sub_token"].as_str().ok_or("missing token")?;
+    let exp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}?format=raw"))
+                .header(header::HOST, "panel.example")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(exp_resp.status(), StatusCode::OK);
+    let exp_body = String::from_utf8(
+        axum::body::to_bytes(exp_resp.into_body(), usize::MAX)
+            .await?
+            .to_vec(),
+    )?;
+    assert!(exp_body.contains("renew.example.com"));
+    assert!(!exp_body.contains("eu1.example.com"));
+
+    call(
+        Method::POST,
+        "users/bulk",
+        json!({"ids":[user_id],"action":"extend_expire","delta_days":30}),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    call(
+        Method::POST,
+        "users/bulk",
+        json!({"ids":[user_id],"action":"add_data","delta_gb":10}),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let old_token = token.to_owned();
+    call(
+        Method::POST,
+        "users/bulk",
+        json!({"ids":[user_id],"action":"revoke_sub"}),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let users = call(Method::GET, "users", Value::Null, StatusCode::OK).await?;
+    let bob = users
+        .as_array()
+        .and_then(|arr| arr.iter().find(|u| u["username"] == "bob"))
+        .ok_or("missing bob")?;
+    assert_eq!(bob["status"], "active");
+    assert_eq!(bob["traffic_limit_bytes"], 30_i64 << 30);
+    assert_ne!(bob["sub_token"].as_str(), Some(old_token.as_str()));
+
+    let operator = call(
+        Method::POST,
+        "admins",
+        json!({"username":"hostops","password":"Password123!","role":"admin"}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let profile_id = uuid::Uuid::new_v4();
+    call(
+        Method::PUT,
+        "access-profiles",
+        json!({
+            "id": profile_id,
+            "name": "Host Editor",
+            "permissions": {"hosts": "read", "monitoring": "read"},
+            "admins": [operator["id"]]
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let op_login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"username":"hostops","password":"Password123!"}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(op_login.status(), StatusCode::OK);
+    let op_cookie = op_login
+        .headers()
+        .get(header::SET_COOKIE)
+        .ok_or("missing op cookie")?
+        .to_str()?
+        .split(';')
+        .next()
+        .ok_or("bad cookie")?
+        .to_owned();
+    let op_login_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(op_login.into_body(), usize::MAX).await?,
+    )?;
+    let op_csrf = op_login_body["csrf_token"].as_str().ok_or("missing csrf")?;
+
+    let op_hosts = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/hosts")
+                .header(header::COOKIE, &op_cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(op_hosts.status(), StatusCode::OK);
+
+    let op_hosts_write = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/hosts")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &op_cookie)
+                .header("x-csrf-token", op_csrf)
+                .body(Body::from(json!({"version":1,"hosts":[]}).to_string()))?,
+        )
+        .await?;
+    assert_eq!(op_hosts_write.status(), StatusCode::FORBIDDEN);
+
+    let perms = call(Method::GET, "auth/permissions", Value::Null, StatusCode::OK).await?;
+    assert_eq!(perms["is_super_admin"], true);
+
+    let probes = call(Method::POST, "nodes/probe", Value::Null, StatusCode::OK).await?;
+    assert!(!probes.as_array().is_none_or(Vec::is_empty));
+
+    let logs = call(Method::GET, "zurvan/logs", Value::Null, StatusCode::OK).await?;
+    assert!(logs.is_array());
+    let geo = call(Method::GET, "zurvan/geofiles", Value::Null, StatusCode::OK).await?;
+    assert!(geo["rule_sets"].is_array());
+
+    call(
+        Method::POST,
+        "inbound-groups",
+        json!({"name":"VIP","description":"VIP group","is_disabled":false,"inbound_ids":[ib["id"]]}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let backup = call(Method::POST, "system/backups", Value::Null, StatusCode::CREATED).await?;
+    assert!(backup["encrypted_payload"].as_str().is_some_and(|s| !s.is_empty()));
     Ok(())
 }

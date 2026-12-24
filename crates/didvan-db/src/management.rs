@@ -25,6 +25,23 @@ impl Database {
         Ok(sqlx::query_scalar("SELECT coalesce(json_extract(permissions, '$.'||?), 'none') FROM operator_profiles o JOIN access_profiles p ON p.id=o.profile_id WHERE admin_id=?").bind(section).bind(id.to_string()).fetch_optional(self.pool()).await?)
     }
 
+    pub async fn admin_permissions(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<BTreeMap<String, String>>, DbError> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT p.permissions FROM operator_profiles o JOIN access_profiles p ON p.id=o.profile_id WHERE o.admin_id=?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool())
+        .await?;
+        raw.map(|s| {
+            serde_json::from_str::<BTreeMap<String, String>>(&s)
+                .map_err(|e| DbError::InvalidData(e.to_string()))
+        })
+        .transpose()
+    }
+
     pub async fn save_access(&self, profile: &AccessProfile) -> Result<bool, DbError> {
         let mut tx = self.pool().begin().await?;
         let key = profile.id.to_string();

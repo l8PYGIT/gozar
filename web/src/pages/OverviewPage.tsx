@@ -6,7 +6,7 @@ import type { useCoreActions } from "@/components/core-actions";
 import { Sparkline } from "@/components/sparkline";
 import { TrafficRollupChart } from "@/components/traffic-rollup-chart";
 import { Badge, Button, Card, InlineAlert } from "@/components/ui/primitives";
-import {api,getBasePath,proxyApi, opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
+import { api, proxyApi, opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatRate, formatUptime } from "@/lib/utils";
@@ -16,11 +16,13 @@ export function OverviewPage({
   latestHost,
   hostHistory,
   zurvanMetrics,
+  onNavigate,
 }: {
   core: ReturnType<typeof useCoreActions>;
   latestHost: HostMetricsSnapshot | null;
   hostHistory: HostMetricsSnapshot[];
   zurvanMetrics: ZurvanMetricsSnapshot | null;
+  onNavigate?: (path: string) => void;
 }) {
   const { t,locale } = useI18n();
   const fa=locale==="fa";
@@ -112,12 +114,33 @@ export function OverviewPage({
         </div>
       </motion.div>
 
-      {admin&&<motion.div variants={STAGGER_ITEM} className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-        {metrics.map(m=><a href={getBasePath()+"/"+m.href} key={m.href}><Card className="p-4 hover-lift space-y-3">
-          <div className="flex items-center justify-between gap-1 text-xs"><span>{m.label}</span><m.icon size={17} className="text-[#007BB5]"/></div>
-          <div dir="ltr" className="font-mono text-2xl tabular-nums">{m.count??"—"}{m.total!==undefined&&<span className="text-sm text-[#FDFDFD]/60"> / {m.total}</span>}</div>
-        </Card></a>)}
-      </motion.div>}
+      {admin && (
+        <motion.div variants={STAGGER_ITEM} className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+          {metrics.map((m) => (
+            <button
+              type="button"
+              key={m.href}
+              onClick={() => onNavigate?.(`/${m.href}`)}
+              className="text-start border-0 bg-transparent p-0 cursor-pointer"
+            >
+              <Card className="p-4 hover-lift space-y-3 h-full">
+                <div className="flex items-center justify-between gap-2 text-xs text-[#FDFDFD]/75">
+                  <span className="font-medium">{m.label}</span>
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#161616] text-[#007BB5]">
+                    <m.icon size={15} strokeWidth={1.8} />
+                  </div>
+                </div>
+                <div dir="ltr" className="font-mono text-2xl font-semibold tabular-nums text-[#FDFDFD]">
+                  {m.count ?? "—"}
+                  {m.total !== undefined && (
+                    <span className="text-sm font-normal text-[#FDFDFD]/55"> / {m.total}</span>
+                  )}
+                </div>
+              </Card>
+            </button>
+          ))}
+        </motion.div>
+      )}
       <InlineAlert message={status?.last_error ?? null} />
 
       <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -139,13 +162,13 @@ export function OverviewPage({
             </div>
             <div>
               <div className="text-xs text-[#6E6E6E]">{t("overview.onlineClients")}</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-400 mt-1">
+              <div className="text-2xl font-semibold font-mono tabular-nums text-[#007BB5] mt-1">
                 <NumberFlow value={trafficSummary?.online_users ?? 0} />
               </div>
             </div>
             <div>
               <div className="text-xs text-[#6E6E6E]">{t("overview.configGeneration")}</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#007BB5] mt-1">
+              <div dir="ltr" className="text-2xl font-semibold font-mono tabular-nums text-[#007BB5] mt-1 w-fit">
                 #<NumberFlow value={generation} />
               </div>
             </div>
@@ -153,9 +176,9 @@ export function OverviewPage({
           {trafficSummary && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
               <span className="text-[#FDFDFD]/90">
-                {t("overview.totalTraffic")}: <strong>{formatBytes(trafficSummary.total_bytes)}</strong>
+                {t("overview.totalTraffic")}: <strong dir="ltr" className="inline-block">{formatBytes(trafficSummary.total_bytes)}</strong>
               </span>
-              <span className="flex items-center gap-3">
+              <span dir="ltr" className="flex items-center gap-3">
                 <span className="text-[#007BB5]">↓ {formatBytes(trafficSummary.total_down_bytes)}</span>
                 <span className="text-[#F08700]">↑ {formatBytes(trafficSummary.total_up_bytes)}</span>
               </span>

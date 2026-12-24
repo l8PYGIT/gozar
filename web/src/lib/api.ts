@@ -199,8 +199,60 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return (await resp.json()) as T;
 }
 
+export interface PermissionsResponse {
+  is_super_admin: boolean;
+  role: AdminRole;
+  permissions: Record<string, "none" | "read" | "write">;
+}
+
+export interface GeoFileEntry {
+  tag: string;
+  format: string;
+  source_type: string;
+  source_url: string | null;
+  local_path: string;
+  rule_count: number;
+  exists: boolean;
+  size_bytes: number;
+  updated_at: string | null;
+}
+
+export interface NodeVersionEntry {
+  node_id: string;
+  node_name: string;
+  status: string;
+  agent_version: string | null;
+  core_version: string | null;
+}
+
+export interface GeoFilesResponse {
+  local_core_version: string;
+  binary_path: string;
+  rule_sets: GeoFileEntry[];
+  node_versions: NodeVersionEntry[];
+}
+
+export interface RefreshGeoFilesResponse {
+  refreshed: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface NodeProbeResult {
+  id: string;
+  name: string;
+  address: string;
+  api_port: number;
+  is_local: boolean;
+  reachable: boolean;
+  latency_ms: number | null;
+  status: string;
+  error: string | null;
+}
+
 export const api = {
   authStatus: () => apiFetch<AuthStatusResponse>("/auth/status"),
+  myPermissions: () => apiFetch<PermissionsResponse>("/auth/permissions"),
   setup: (username: string, password: string) =>
     apiFetch<LoginResponse>("/auth/setup", {
       method: "POST",
@@ -247,6 +299,14 @@ export const api = {
   zurvanKillSession: (id: number) =>
     apiFetch<void>(`/zurvan/sessions/${id}`, { method: "DELETE" }),
   zurvanSelectors: () => apiFetch<SelectorEntry[]>("/zurvan/selectors"),
+  zurvanLogs: (level?: string, limit = 150) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (level && level !== "all") params.set("level", level);
+    return apiFetch<StreamLogEntry[]>(`/zurvan/logs?${params.toString()}`);
+  },
+  zurvanGeofiles: () => apiFetch<GeoFilesResponse>("/zurvan/geofiles"),
+  zurvanRefreshGeofiles: () =>
+    apiFetch<RefreshGeoFilesResponse>("/zurvan/geofiles/refresh", { method: "POST" }),
   zurvanSwitchSelector: (group: string, target: string) =>
     apiFetch<void>(`/zurvan/selectors/${encodeURIComponent(group)}`, {
       method: "PUT",
@@ -781,8 +841,15 @@ export const opsApi = {
     },
   ) => apiFetch<UserRecord>(`/users/${id}`, { method: "PUT", body: JSON.stringify(req) }),
   userBindings: (id: string) => apiFetch<string[]>(`/users/${id}/bindings?direct=true`),
-  bulkUserAction: (ids: string[], action: string) =>
-    apiFetch<void>("/users/bulk", { method: "POST", body: JSON.stringify({ ids, action }) }),
+  bulkUserAction: (
+    ids: string[],
+    action: string,
+    extras?: { delta_gb?: number; delta_days?: number; group_ids?: string[] },
+  ) =>
+    apiFetch<void>("/users/bulk", {
+      method: "POST",
+      body: JSON.stringify({ ids, action, ...extras }),
+    }),
   trafficRollups: (entityType = "user", resolution = "hourly", limit = 24) =>
     apiFetch<TrafficRollupPoint[]>(
       `/traffic/rollups?entity_type=${encodeURIComponent(entityType)}&resolution=${encodeURIComponent(resolution)}&limit=${limit}`,
@@ -837,6 +904,8 @@ export const opsApi = {
     lon?: number | null;
   }) => apiFetch<NodeRecord>("/nodes", { method: "POST", body: JSON.stringify(req) }),
   deleteNode: (id: string) => apiFetch<void>(`/nodes/${id}`, { method: "DELETE" }),
+  probeNode: (id: string) => apiFetch<NodeProbeResult>(`/nodes/${id}/probe`, { method: "POST" }),
+  probeAllNodes: () => apiFetch<NodeProbeResult[]>("/nodes/probe", { method: "POST" }),
 
   traceRoute: (req: { domain?: string | null; ip?: string | null; protocol?: string | null }) =>
     apiFetch<RouteTraceResponse>("/diagnostics/route-trace", {

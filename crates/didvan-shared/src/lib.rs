@@ -828,6 +828,15 @@ pub struct FirewallApplyResponse {
 pub struct BulkUserActionRequest {
     pub ids: Vec<Uuid>,
     pub action: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub delta_gb: Option<i64>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub delta_days: Option<i32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub group_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

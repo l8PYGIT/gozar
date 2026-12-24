@@ -112,10 +112,18 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-export function canVisit(id: string, admin: AdminView) {
-  return (
-    !["cores", "hosts", "workers", "rates"].includes(id) || admin.role === "super_admin"
-  );
+export function canVisit(
+  id: string,
+  admin: AdminView,
+  permissions?: Record<string, "none" | "read" | "write">,
+) {
+  if (admin.role === "super_admin") return true;
+  if (id === "workers" || id === "rates") return false;
+  if (id === "cores" || id === "hosts") {
+    const level = permissions?.[id];
+    return level === "read" || level === "write";
+  }
+  return true;
 }
 
 function groupContainsPath(group: NavGroup, path: string): boolean {
@@ -126,6 +134,7 @@ function groupContainsPath(group: NavGroup, path: string): boolean {
 export function AppShell({
   currentPath,
   admin,
+  permissions,
   wsConnected,
   onNavigate,
   onOpenCommand,
@@ -134,6 +143,7 @@ export function AppShell({
 }: {
   currentPath: string;
   admin: AdminView;
+  permissions?: Record<string, "none" | "read" | "write">;
   wsConnected: boolean;
   onNavigate: (path: string) => void;
   onOpenCommand: () => void;
@@ -188,7 +198,7 @@ export function AppShell({
     return (
       <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto overflow-x-hidden">
         {NAV_GROUPS.map((group) => {
-          if (!canVisit(group.id, admin)) return null;
+          if (!canVisit(group.id, admin, permissions)) return null;
           const Icon = group.icon;
           const hasChildren = Boolean(
             group.children && group.children.length > 0,

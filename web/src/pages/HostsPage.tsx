@@ -1,23 +1,30 @@
-import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "@base-ui/react/dialog";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
-  Globe,
-  Plus,
-  Pencil,
-  Copy,
-  GripVertical,
-  ChevronUp,
+  ArrowUpDown,
   ChevronDown,
+  ChevronUp,
+  Copy,
+  Eye,
+  Globe,
+  GripVertical,
   LayoutGrid,
   List,
+  Pencil,
+  Plus,
+  RefreshCw,
   Search,
+  Shield,
+  Sliders,
   X,
-  ArrowUpDown,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { Drawer } from "vaul";
 import { ConfirmAction } from "@/components/confirm-action";
+import { CopyableField } from "@/components/ui/origin-inputs";
 import {
   Badge,
   Button,
@@ -25,36 +32,89 @@ import {
   InlineAlert,
   Input,
 } from "@/components/ui/primitives";
-import { Switch } from "@/components/ui/switch";
 import { AppSelect } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   apiFetch,
-  proxyApi,
   opsApi,
-  getBasePath,
+  proxyApi,
   type InboundRecord,
 } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
 import {
   createHost,
   hostId,
   hostQuery,
+  previewHost,
   standard,
-  type Profile,
-  type Host,
   type Catalog,
+  type Host,
+  type HostPreviewResponse,
+  type Profile,
 } from "@/lib/hosts";
+import { useI18n } from "@/lib/i18n";
+import { EASE_OUT, SPRING_RAIL } from "@/lib/motion";
 
-const statuses = [
+const STATUS_OPTIONS = [
   ["active", "فعال", "Active"],
   ["on_hold", "در انتظار شروع", "On Hold"],
   ["limited", "پایان حجم", "Limited"],
   ["expired", "منقضی", "Expired"],
   ["disabled", "غیرفعال", "Disabled"],
+] as const;
+
+const REMARK_TOKENS = [
+  "{USERNAME}",
+  "{DATA_LIMIT}",
+  "{DATA_LEFT}",
+  "{DAYS_LEFT}",
+  "{PROTOCOL}",
+  "{TRANSPORT}",
+  "{STATUS}",
 ];
-const split = (v: string) =>
+
+const splitValues = (v: string) =>
   Array.from(new Set(v.split(/[,،\s]+/).filter(Boolean)));
-function Editor({
+
+function parseTransportType(ib?: InboundRecord): string {
+  if (!ib) return "tcp";
+  try {
+    const parsed = JSON.parse(ib.transport_json || "{}");
+    return typeof parsed?.type === "string" ? parsed.type.toLowerCase() : "tcp";
+  } catch {
+    return "tcp";
+  }
+}
+
+function isRealityInbound(ib?: InboundRecord): boolean {
+  if (!ib) return false;
+  try {
+    const parsed = JSON.parse(ib.tls_json || "{}");
+    return parsed?.security === "reality" || Boolean(parsed?.public_key);
+  } catch {
+    return false;
+  }
+}
+
+function exclusionReasonLabel(reason: string, fa: boolean): string {
+  const map: Record<string, [string, string]> = {
+    disabled_host: ["هاست غیرفعال است", "Host Disabled"],
+    missing_inbound: ["اینباند متصل حذف شده", "Missing Inbound"],
+    status_mismatch: ["عدم تطابق با وضعیت کاربر", "Status Mismatch"],
+    user_inactive: ["وضعیت کاربر غیرفعال است", "User Inactive"],
+    inbound_disabled: ["اینباند غیرفعال است", "Inbound Disabled"],
+    user_not_permitted: ["کاربر مجوز اینباند را ندارد", "User Not Permitted"],
+    legacy_node_mismatch: ["محدود به نود دیگری است", "Legacy Node Mismatch"],
+    node_offline_or_unconfirmed: [
+      "نود آفلاین، متوقف یا تأییدنشده",
+      "Node Offline Or Unconfirmed",
+    ],
+  };
+  const pair = map[reason];
+  if (!pair) return reason;
+  return fa ? pair[0] : pair[1];
+}
+
+function HostEditorDialog({
   initial,
   inbounds,
   close,
@@ -71,28 +131,66 @@ function Editor({
 }) {
   const { locale } = useI18n();
   const fa = locale === "fa";
-  const [host, set] = useState(initial);
+  const [host, setHost] = useState(initial);
+  const [tab, setTab] = useState<"basic" | "security" | "status">("basic");
   const p = host.profile;
   const patch = (part: Partial<Profile>) =>
-    set({ ...host, profile: { ...p, ...part } });
+    setHost({ ...host, profile: { ...p, ...part } });
   const ib = inbounds.find((i) => i.id === host.inbound_id);
+  const reality = isRealityInbound(ib);
+  const transport = parseTransportType(ib);
   const [addresses, setAddresses] = useState(p.addresses.join(", "));
   const [sni, setSni] = useState(p.sni.join(", "));
   const [headers, setHeaders] = useState(p.http_hosts.join(", "));
+  const [extraError, setExtraError] = useState<string | null>(null);
+
+  const validateExtra = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setExtraError(null);
+      return true;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setExtraError(fa ? "فیلد Extra باید یک شیء JSON معتبر باشد" : "Extra must be a valid JSON object");
+        return false;
+      }
+      setExtraError(null);
+      return true;
+    } catch {
+      setExtraError(fa ? "ساختار JSON نامعتبر است" : "Invalid JSON syntax");
+      return false;
+    }
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!validateExtra(p.extra ?? "")) return;
     save({
       ...host,
       profile: {
         ...p,
         remark: p.remark.trim(),
-        addresses: split(addresses),
-        sni: split(sni),
-        http_hosts: split(headers),
+        addresses: splitValues(addresses),
+        sni: splitValues(sni),
+        http_hosts: splitValues(headers),
+        security: reality ? "" : p.security,
+        allow_insecure: reality ? false : Boolean(p.allow_insecure),
+        xhttp_mode: p.xhttp_mode ?? "",
+        extra: (p.extra ?? "").trim(),
+        random_user_agent: Boolean(p.random_user_agent),
       },
     });
   };
-  const inherited = fa ? "از اینباند" : "Inherit";
+
+  const inherited = fa ? "ارث‌بری از اینباند" : "Inherit From Inbound";
+  const tabs = [
+    { id: "basic" as const, label: fa ? "اطلاعات پایه" : "General", icon: Globe },
+    { id: "security" as const, label: fa ? "امنیت و انتقال" : "Security & Transport", icon: Shield },
+    { id: "status" as const, label: fa ? "شرایط انتشار" : "Publishing Rules", icon: Sliders },
+  ];
+
   return (
     <Dialog.Root
       open
@@ -101,24 +199,32 @@ function Editor({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/65" />
-        <Dialog.Popup className="fixed z-[110] top-1/2 left-1/2 w-[min(94vw,42rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-[#242424] text-[#FDFDFD] border border-[#6E6E6E]/40 shadow-2xl">
+        <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/70" />
+        <Dialog.Popup className="fixed z-[110] top-1/2 left-1/2 w-[min(94vw,46rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-[#242424] text-[#FDFDFD] border border-[#6E6E6E]/40 shadow-2xl overflow-hidden">
           <motion.form
             initial={{ opacity: 0, scale: 0.97 }}
             animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.18, ease: EASE_OUT }}
             onSubmit={submit}
             className="flex flex-col max-h-[90dvh]"
           >
-            <div className="flex justify-between items-center p-5 border-b border-[#6E6E6E]/30">
-              <Dialog.Title className="font-semibold">
-                {initial.profile.remark
-                  ? fa
-                    ? "ویرایش هاست"
-                    : "Edit Host"
-                  : fa
-                    ? "هاست جدید"
-                    : "New Host"}
-              </Dialog.Title>
+            <div className="flex justify-between items-center px-5 py-4 border-b border-[#6E6E6E]/25 bg-[#161616]">
+              <div>
+                <Dialog.Title className="text-base font-semibold text-[#FDFDFD]">
+                  {initial.profile.remark
+                    ? fa
+                      ? "ویرایش هاست اشتراک"
+                      : "Edit Subscription Host"
+                    : fa
+                      ? "ساخت هاست جدید"
+                      : "Create Subscription Host"}
+                </Dialog.Title>
+                <Dialog.Description className="text-xs text-[#FDFDFD]/65 mt-0.5">
+                  {fa
+                    ? "هر هاست یک گزینه در اشتراک تولید می‌کند؛ در صورت چند آدرس، هر بار یکی به‌صورت تصادفی انتخاب می‌شود."
+                    : "Each host publishes one subscription entry; multiple addresses are selected at random per fetch."}
+                </Dialog.Description>
+              </div>
               <Button
                 type="button"
                 size="icon"
@@ -130,247 +236,437 @@ function Editor({
                 <X size={18} />
               </Button>
             </div>
-            <div className="overflow-y-auto space-y-4 p-5 text-sm">
-              <Dialog.Description className="text-xs leading-6 text-[#FDFDFD]/70">
-                {fa
-                  ? "هر هاست یک گزینه در اشتراک است. از بین آدرس‌های یک هاست در هر بار تولید، یکی انتخاب می‌شود."
-                  : "Each host publishes one entry. One of its addresses is chosen during generation."}
-              </Dialog.Description>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label>
-                  {fa ? "عنوان" : "Remark"}
-                  <Input
-                    required
-                    autoFocus
-                    value={p.remark}
-                    onChange={(e) => patch({ remark: e.target.value })}
-                    placeholder="Frankfurt · {USERNAME}"
-                  />
-                </label>
-                <div>
-                  {fa ? "اینباند" : "Inbound"}
-                  <AppSelect
-                    value={ib?.id ?? ""}
-                    placeholder={fa ? "انتخاب اینباند" : "Choose Inbound"}
-                    options={inbounds.map((i) => ({
-                      value: i.id,
-                      label:
-                        i.tag +
-                        " · " +
-                        i.protocol.toUpperCase() +
-                        " · " +
-                        i.port,
-                    }))}
-                    onValueChange={(v) => set({ ...host, inbound_id: v })}
-                  />
-                </div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-[1fr_7rem]">
-                <label>
-                  {fa ? "آدرس‌ها با ویرگول" : "Addresses, comma separated"}
-                  <Input
-                    required
-                    dir="ltr"
-                    className="font-mono"
-                    value={addresses}
-                    onChange={(e) => setAddresses(e.target.value)}
-                    placeholder="edge.example.com, 192.0.2.1"
-                  />
-                </label>
-                <label>
-                  {fa ? "پورت" : "Port"}
-                  <Input
-                    type="number"
-                    dir="ltr"
-                    min={1}
-                    max={65535}
-                    value={p.port ?? ""}
-                    onChange={(e) =>
-                      patch({
-                        port: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    placeholder={String(ib?.port ?? "")}
-                  />
-                </label>
-              </div>
-              <label className="flex gap-3 items-center">
-                <Switch
-                  checked={!p.disabled}
-                  onCheckedChange={(v) => patch({ disabled: !v })}
-                />
-                {fa ? "انتشار در اشتراک" : "Publish in subscriptions"}
-              </label>
-              {initial.legacy_node_id && (
-                <label className="flex gap-3 items-center text-[#F08700]">
-                  <Switch
-                    checked={!!host.legacy_node_id}
-                    onCheckedChange={(v) =>
-                      set({
-                        ...host,
-                        legacy_node_id: v ? initial.legacy_node_id : null,
-                      })
-                    }
-                  />
-                  {fa
-                    ? "محدود به نود قبلی؛ با خاموش کردن، برای همهٔ نودهای مجاز منتشر می‌شود."
-                    : "Restrict to the original node. Turning this off publishes across eligible nodes."}
-                </label>
-              )}
-              <details className="rounded-xl bg-[#161616] p-4">
-                <summary className="cursor-pointer font-medium">
-                  {fa ? "وضعیت کاربران" : "User Status"} ·{" "}
-                  {p.statuses.length || (fa ? "همه" : "All")}
-                </summary>
-                <div className="grid sm:grid-cols-2 gap-3 pt-4">
-                  {statuses.map(([id, faName, en]) => (
-                    <label key={id} className="flex gap-2">
-                      <Switch
-                        size="sm"
-                        checked={p.statuses.includes(id)}
-                        onCheckedChange={(v) =>
-                          patch({
-                            statuses: v
-                              ? [...p.statuses, id]
-                              : p.statuses.filter((s) => s !== id),
-                          })
-                        }
-                      />
-                      {fa ? faName : en}
-                    </label>
-                  ))}
-                </div>
-                <p className="mt-3 text-xs">
-                  {fa
-                    ? "این فیلتر محدودیت حجم یا انقضای اشتراک را تغییر نمی‌دهد."
-                    : "Account expiry and quota restrictions still apply."}
-                </p>
-              </details>
-              <details className="rounded-xl bg-[#161616] p-4">
-                <summary className="cursor-pointer font-medium">
-                  {fa ? "امنیت و انتقال" : "Security & Transport"}
-                </summary>
-                <div className="grid sm:grid-cols-2 gap-3 pt-4">
-                  <div>
-                    Security
-                    <AppSelect
-                      value={p.security || "inherit"}
-                      options={[
-                        { value: "inherit", label: inherited },
-                        { value: "tls", label: "TLS" },
-                        { value: "none", label: fa ? "بدون TLS" : "None" },
-                      ]}
-                      onValueChange={(v) =>
-                        patch({ security: v === "inherit" ? "" : v })
-                      }
-                    />
-                  </div>
-                  <label>
-                    Fingerprint
-                    <Input
-                      dir="ltr"
-                      value={p.fingerprint}
-                      onChange={(e) => patch({ fingerprint: e.target.value })}
-                      placeholder={inherited}
-                    />
-                  </label>
-                  <label>
-                    SNI
-                    <Input
-                      dir="ltr"
-                      value={sni}
-                      onChange={(e) => setSni(e.target.value)}
-                      placeholder={inherited}
-                    />
-                  </label>
-                  <label>
-                    HTTP Host
-                    <Input
-                      dir="ltr"
-                      disabled={p.use_sni_as_host}
-                      value={headers}
-                      onChange={(e) => setHeaders(e.target.value)}
-                      placeholder={inherited}
-                    />
-                  </label>
-                  <label>
-                    Path
-                    <Input
-                      dir="ltr"
-                      value={p.path}
-                      onChange={(e) => patch({ path: e.target.value })}
-                      placeholder="/"
-                    />
-                  </label>
-                  <label>
-                    gRPC Service Name
-                    <Input
-                      dir="ltr"
-                      value={p.service_name}
-                      onChange={(e) => patch({ service_name: e.target.value })}
-                      placeholder={inherited}
-                    />
-                  </label>
-                  <label className="flex gap-2 items-center">
-                    <Switch
-                      checked={p.use_sni_as_host}
-                      onCheckedChange={(v) => patch({ use_sni_as_host: v })}
-                    />
-                    SNI → Host
-                  </label>
-                  <div>
-                    ALPN
-                    <div className="flex gap-1">
-                      {["h2", "h3", "http/1.1"].map((v) => (
-                        <Button
-                          type="button"
-                          key={v}
-                          size="sm"
-                          variant={p.alpn.includes(v) ? "primary" : "secondary"}
-                          onClick={() =>
-                            patch({
-                              alpn: p.alpn.includes(v)
-                                ? p.alpn.filter((a) => a !== v)
-                                : [...p.alpn, v],
-                            })
-                          }
-                        >
-                          {v}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </details>
-              <div className="rounded-xl border border-[#6E6E6E]/35 p-3 break-all text-xs leading-6">
-                <strong>
-                  {fa ? "پیش‌نمایش مقصد" : "Destination Preview"} ·{" "}
-                  {ib?.protocol.toUpperCase()}
-                </strong>
-                {split(addresses).map((a) => (
-                  <div key={a} dir="ltr" className="font-mono">
-                    {a.includes(":") ? "[" + a + "]" : a}:{p.port ?? ib?.port}
-                    {p.path}
-                  </div>
-                ))}
+
+            <div className="px-5 pt-3.5 pb-2 border-b border-[#6E6E6E]/20 bg-[#1D1D1D]">
+              <div className="inline-flex flex-wrap gap-1 rounded-lg bg-[#161616] p-1 border border-[#6E6E6E]/25">
+                {tabs.map((item) => {
+                  const active = tab === item.id;
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className="relative flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer border-0 bg-transparent"
+                    >
+                      {active && (
+                        <motion.div
+                          layoutId="host-editor-tab"
+                          transition={SPRING_RAIL}
+                          className="absolute inset-0 rounded-md bg-[#007BB5]"
+                        />
+                      )}
+                      <Icon className="relative z-10 h-3.5 w-3.5" />
+                      <span className={`relative z-10 ${active ? "text-[#FDFDFD]" : "text-[#FDFDFD]/70"}`}>
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <InlineAlert message={error} />
-            <div className="flex gap-2 p-4 border-t border-[#6E6E6E]/30">
+
+            <div className="overflow-y-auto space-y-4 p-5 text-sm">
+              {tab === "basic" && (
+                <>
+                  <div className="grid gap-3.5 sm:grid-cols-2">
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "عنوان نمایشی (Remark)" : "Display Remark"}
+                      </span>
+                      <Input
+                        required
+                        autoFocus
+                        value={p.remark}
+                        onChange={(e) => patch({ remark: e.target.value })}
+                        placeholder="Frankfurt · {USERNAME}"
+                      />
+                    </label>
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "اینباند متصل" : "Target Inbound"}
+                      </span>
+                      <AppSelect
+                        value={ib?.id ?? ""}
+                        placeholder={fa ? "انتخاب اینباند" : "Choose Inbound"}
+                        options={inbounds.map((i) => ({
+                          value: i.id,
+                          label: `${i.tag} · ${i.protocol.toUpperCase()} · ${i.port}`,
+                        }))}
+                        onValueChange={(v) => setHost({ ...host, inbound_id: v })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 items-center">
+                    <span className="text-[11px] text-[#FDFDFD]/60">
+                      {fa ? "متغیرهای عنوان:" : "Remark variables:"}
+                    </span>
+                    {REMARK_TOKENS.map((tok) => (
+                      <button
+                        key={tok}
+                        type="button"
+                        onClick={() =>
+                          patch({
+                            remark: p.remark ? `${p.remark} ${tok}` : tok,
+                          })
+                        }
+                        className="rounded-md bg-[#161616] hover:bg-[#007BB5] px-2 py-0.5 font-mono text-[11px] text-[#FDFDFD]/85 hover:text-[#FDFDFD] border border-[#6E6E6E]/30 transition-colors cursor-pointer"
+                      >
+                        {tok}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid gap-3.5 sm:grid-cols-[1fr_8rem]">
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "آدرس‌ها (دامنه یا IP، با ویرگول)" : "Addresses (Domain Or IP, Comma Separated)"}
+                      </span>
+                      <Input
+                        required
+                        dir="ltr"
+                        className="font-mono"
+                        value={addresses}
+                        onChange={(e) => setAddresses(e.target.value)}
+                        placeholder="edge1.example.com, 192.0.2.1"
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "پورت عمومی" : "Public Port"}
+                      </span>
+                      <Input
+                        type="number"
+                        dir="ltr"
+                        min={1}
+                        max={65535}
+                        className="font-mono"
+                        value={p.port ?? ""}
+                        onChange={(e) =>
+                          patch({
+                            port: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        placeholder={String(ib?.port ?? "")}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="rounded-xl border border-[#6E6E6E]/25 bg-[#161616] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-[#FDFDFD]">
+                        {fa ? "پیش‌نمایش مقصد مؤثر" : "Effective Destination Preview"}
+                      </span>
+                      {ib && (
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone="blue">{ib.protocol.toUpperCase()}</Badge>
+                          <Badge tone="grey">{transport.toUpperCase()}</Badge>
+                        </div>
+                      )}
+                    </div>
+                    {splitValues(addresses).length === 0 ? (
+                      <div className="text-xs text-[#FDFDFD]/55">
+                        {fa ? "حداقل یک دامنه یا IP وارد کنید." : "Enter at least one domain or IP."}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {splitValues(addresses).map((a) => (
+                          <div key={a} dir="ltr" className="font-mono text-xs text-[#FDFDFD]/90 break-all">
+                            {a.includes(":") ? `[${a}]` : a}:{p.port ?? ib?.port ?? "—"}
+                            {p.path}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {tab === "security" && (
+                <div className="space-y-4">
+                  {reality && (
+                    <div className="rounded-lg bg-[#161616] border border-[#6E6E6E]/30 px-3.5 py-2.5 text-xs text-[#FDFDFD]/80">
+                      {fa
+                        ? "این اینباند از REALITY استفاده می‌کند؛ نوع امنیت و Allow Insecure از اینباند به ارث می‌رسد."
+                        : "This inbound uses REALITY; security mode and Allow Insecure remain inherited from the inbound."}
+                    </div>
+                  )}
+                  <div className="grid gap-3.5 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "امنیت (Security)" : "Security Mode"}
+                      </span>
+                      <AppSelect
+                        disabled={reality}
+                        value={reality ? "inherit" : p.security || "inherit"}
+                        options={[
+                          { value: "inherit", label: inherited },
+                          { value: "tls", label: "TLS" },
+                          { value: "none", label: fa ? "بدون TLS" : "None" },
+                        ]}
+                        onValueChange={(v) =>
+                          patch({ security: v === "inherit" ? "" : v })
+                        }
+                      />
+                    </div>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "اثر انگشت uTLS (Fingerprint)" : "uTLS Fingerprint"}
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={p.fingerprint}
+                        onChange={(e) => patch({ fingerprint: e.target.value })}
+                        placeholder={inherited}
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        SNI ({fa ? "با ویرگول" : "Comma Separated"})
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={sni}
+                        onChange={(e) => setSni(e.target.value)}
+                        placeholder={inherited}
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        HTTP Host ({fa ? "با ویرگول" : "Comma Separated"})
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        disabled={p.use_sni_as_host}
+                        value={headers}
+                        onChange={(e) => setHeaders(e.target.value)}
+                        placeholder={inherited}
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        {fa ? "مسیر (Path)" : "Transport Path"}
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={p.path}
+                        onChange={(e) => patch({ path: e.target.value })}
+                        placeholder="/"
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="text-xs font-medium text-[#FDFDFD]/85">
+                        gRPC Service Name
+                      </span>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={p.service_name}
+                        onChange={(e) => patch({ service_name: e.target.value })}
+                        placeholder={inherited}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid gap-3.5 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#FDFDFD]/85">
+                        XHTTP Mode
+                      </span>
+                      <AppSelect
+                        value={p.xhttp_mode || "inherit"}
+                        options={[
+                          { value: "inherit", label: inherited },
+                          { value: "auto", label: "Auto" },
+                          { value: "packet-up", label: "Packet Up" },
+                          { value: "stream-up", label: "Stream Up" },
+                          { value: "stream-one", label: "Stream One" },
+                        ]}
+                        onValueChange={(v) =>
+                          patch({ xhttp_mode: v === "inherit" ? "" : v })
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#FDFDFD]/85">
+                        ALPN
+                      </span>
+                      <div className="flex gap-1.5 pt-1">
+                        {["h2", "h3", "http/1.1"].map((v) => (
+                          <Button
+                            type="button"
+                            key={v}
+                            size="sm"
+                            variant={p.alpn.includes(v) ? "primary" : "secondary"}
+                            onClick={() =>
+                              patch({
+                                alpn: p.alpn.includes(v)
+                                  ? p.alpn.filter((a) => a !== v)
+                                  : [...p.alpn, v],
+                              })
+                            }
+                          >
+                            {v}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2 rounded-xl bg-[#161616] p-3.5 border border-[#6E6E6E]/25">
+                    <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                      <span>{fa ? "استفاده از SNI به‌عنوان HTTP Host" : "Use SNI As HTTP Host"}</span>
+                      <Switch
+                        size="sm"
+                        checked={p.use_sni_as_host}
+                        onCheckedChange={(v) => patch({ use_sni_as_host: v })}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+                      <span>{fa ? "اجازه گواهی نامعتبر (Allow Insecure)" : "Allow Insecure TLS"}</span>
+                      <Switch
+                        size="sm"
+                        disabled={reality}
+                        checked={Boolean(p.allow_insecure) && !reality}
+                        onCheckedChange={(v) => patch({ allow_insecure: v })}
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-[#FDFDFD]/85">
+                      {fa ? "تنظیمات اضافی XHTTP (JSON Extra)" : "XHTTP Extra JSON"}
+                    </span>
+                    <textarea
+                      dir="ltr"
+                      rows={3}
+                      value={p.extra ?? ""}
+                      onChange={(e) => {
+                        patch({ extra: e.target.value });
+                        validateExtra(e.target.value);
+                      }}
+                      placeholder='{"scMaxEachPostBytes": 1000000}'
+                      className="w-full rounded-lg border border-[#6E6E6E]/40 bg-[#161616] px-3 py-2 text-xs font-mono text-[#FDFDFD] placeholder:text-[#6E6E6E] focus:border-[#007BB5] focus:outline-none focus:ring-2 focus:ring-[#007BB5]/30"
+                    />
+                    {extraError && <span className="text-xs text-[#F08700]">{extraError}</span>}
+                  </label>
+                </div>
+              )}
+
+              {tab === "status" && (
+                <div className="space-y-4">
+                  <div className="rounded-xl bg-[#161616] p-4 border border-[#6E6E6E]/25 space-y-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-xs font-semibold text-[#FDFDFD]">
+                          {fa ? "انتشار در لینک اشتراک" : "Publish In Subscriptions"}
+                        </div>
+                        <div className="text-[11px] text-[#FDFDFD]/60 mt-0.5">
+                          {fa
+                            ? "هاست غیرفعال در اشتراک منتشر نمی‌شود و آدرس اصلی نود را افشا نمی‌کند."
+                            : "Disabled hosts stay hidden without falling back to the raw node IP."}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={!p.disabled}
+                        onCheckedChange={(v) => patch({ disabled: !v })}
+                      />
+                    </label>
+
+                    {initial.legacy_node_id && (
+                      <label className="flex items-center justify-between gap-3 pt-3 border-t border-[#6E6E6E]/20 cursor-pointer">
+                        <div>
+                          <div className="text-xs font-semibold text-[#F08700]">
+                            {fa ? "محدودیت نود قدیمی" : "Legacy Node Restriction"}
+                          </div>
+                          <div className="text-[11px] text-[#FDFDFD]/65 mt-0.5">
+                            {fa
+                              ? "با خاموش کردن، این هاست روی همهٔ نودهای مجاز اینباند منتشر می‌شود."
+                              : "Disable to publish across all eligible nodes for this inbound."}
+                          </div>
+                        </div>
+                        <Switch
+                          checked={Boolean(host.legacy_node_id)}
+                          onCheckedChange={(v) =>
+                            setHost({
+                              ...host,
+                              legacy_node_id: v ? initial.legacy_node_id : null,
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl bg-[#161616] p-4 border border-[#6E6E6E]/25 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[#FDFDFD]">
+                        {fa ? "وضعیت‌های مجاز کاربر" : "Allowed User Statuses"}
+                      </span>
+                      <Badge tone="grey">
+                        {p.statuses.length
+                          ? `${p.statuses.length}`
+                          : fa
+                            ? "همه وضعیت‌های فعال"
+                            : "All Active"}
+                      </Badge>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      {STATUS_OPTIONS.map(([id, faName, en]) => (
+                        <label
+                          key={id}
+                          className="flex items-center justify-between rounded-lg bg-[#242424] px-3 py-2 text-xs cursor-pointer"
+                        >
+                          <span>{fa ? faName : en}</span>
+                          <Switch
+                            size="sm"
+                            checked={p.statuses.includes(id)}
+                            onCheckedChange={(v) =>
+                              patch({
+                                statuses: v
+                                  ? [...p.statuses, id]
+                                  : p.statuses.filter((s) => s !== id),
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-[#FDFDFD]/60 leading-relaxed">
+                      {fa
+                        ? "اگر وضعیت «منقضی»، «پایان حجم» یا «غیرفعال» انتخاب شود، فقط همین هاست به‌عنوان اعلان تمدید برای کاربران آن وضعیت منتشر می‌شود و تونل‌های فعال افشا نمی‌شوند."
+                        : "Selecting Expired, Limited, or Disabled publishes this host as a status notice for matching users without exposing active tunnels."}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {error && (
+              <div className="px-5 pb-2">
+                <InlineAlert message={error} />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-t border-[#6E6E6E]/25 bg-[#161616]">
+              <Button type="button" variant="ghost" disabled={busy} onClick={close}>
+                {fa ? "انصراف" : "Cancel"}
+              </Button>
               <Button
                 disabled={
-                  busy || !ib || !p.remark.trim() || !split(addresses).length
+                  busy ||
+                  !ib ||
+                  !p.remark.trim() ||
+                  !splitValues(addresses).length ||
+                  Boolean(extraError)
                 }
               >
                 {fa ? "ذخیره هاست" : "Save Host"}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={busy}
-                onClick={close}
-              >
-                {fa ? "انصراف" : "Cancel"}
               </Button>
             </div>
           </motion.form>
@@ -380,9 +676,164 @@ function Editor({
   );
 }
 
+function HostPreviewDrawer({
+  open,
+  onOpenChange,
+  fa,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  fa: boolean;
+}) {
+  const usersQuery = useQuery({
+    queryKey: ["users"],
+    queryFn: opsApi.listUsers,
+    enabled: open,
+  });
+  const [userId, setUserId] = useState("");
+  const effectiveId = userId || usersQuery.data?.[0]?.id || "";
+  const preview = useQuery<HostPreviewResponse>({
+    queryKey: ["host-preview", effectiveId],
+    queryFn: () => previewHost(effectiveId),
+    enabled: open && Boolean(effectiveId),
+  });
+
+  return (
+    <Drawer.Root open={open} onOpenChange={onOpenChange} direction="right">
+      <Drawer.Portal>
+        <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
+        <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-xl bg-[#242424] border-s border-[#6E6E6E]/35 p-5 z-50 flex flex-col gap-4 overflow-y-auto overflow-x-hidden text-[#FDFDFD] box-border">
+          <div className="flex items-center justify-between gap-2 border-b border-[#6E6E6E]/25 pb-3">
+            <div>
+              <Drawer.Title className="text-base font-semibold">
+                {fa ? "پیش‌نمایش واقعی اشتراک کاربر" : "Live Subscription Preview"}
+              </Drawer.Title>
+              <p className="text-xs text-[#FDFDFD]/65 mt-0.5">
+                {fa
+                  ? "دقیقاً با همان موتور تولید اشتراک اجرا می‌شود و دلیل حذف هر هاست را نشان می‌دهد."
+                  : "Runs through the real subscription generator and explains why each excluded host was skipped."}
+              </p>
+            </div>
+            <Button size="icon" variant="ghost" onClick={() => onOpenChange(false)}>
+              <X size={18} />
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="flex-1">
+              <AppSelect
+                value={effectiveId}
+                onValueChange={setUserId}
+                placeholder={fa ? "انتخاب کاربر" : "Select Client"}
+                options={(usersQuery.data ?? []).map((u) => ({
+                  value: u.id,
+                  label: `${u.username} (${u.status})`,
+                }))}
+              />
+            </div>
+            <Button
+              size="icon"
+              variant="secondary"
+              disabled={!effectiveId || preview.isFetching}
+              onClick={() => void preview.refetch()}
+              title={fa ? "بروزرسانی" : "Refresh"}
+            >
+              <RefreshCw size={15} className={preview.isFetching ? "animate-spin" : ""} />
+            </Button>
+          </div>
+
+          <InlineAlert message={preview.error?.message ?? usersQuery.error?.message ?? null} />
+
+          {preview.data && (
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#161616] p-3 border border-[#6E6E6E]/25">
+                <span className="font-semibold text-sm">{preview.data.username}</span>
+                <Badge
+                  tone={
+                    preview.data.effective_status === "active"
+                      ? "blue"
+                      : preview.data.effective_status === "on_hold"
+                        ? "grey"
+                        : "orange"
+                  }
+                >
+                  {preview.data.effective_status}
+                </Badge>
+                <span className="ms-auto font-mono text-[#FDFDFD]/70">
+                  {fa ? "منتشرشده" : "Published"}: {preview.data.published.length} ·{" "}
+                  {fa ? "حذف‌شده" : "Excluded"}: {preview.data.excluded.length}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[#FDFDFD]/75">
+                  {fa ? "کانفیگ‌های منتشرشده" : "Published Endpoints"} ({preview.data.published.length})
+                </h3>
+                {preview.data.published.length === 0 ? (
+                  <div className="rounded-xl bg-[#161616] p-4 text-[#FDFDFD]/60 text-center">
+                    {fa
+                      ? "هیچ مسیر فعالی برای این کاربر تولید نمی‌شود."
+                      : "No active endpoints are published for this client."}
+                  </div>
+                ) : (
+                  preview.data.published.map((item, idx) => (
+                    <div
+                      key={`${item.inbound_id}-${idx}`}
+                      className="rounded-xl bg-[#161616] p-3 border border-[#6E6E6E]/25 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#FDFDFD]">{item.remark}</span>
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone="blue">{item.protocol.toUpperCase()}</Badge>
+                          <Badge tone="grey">{item.inbound_tag}</Badge>
+                        </div>
+                      </div>
+                      <div dir="ltr" className="font-mono text-[11px] text-[#FDFDFD]/75">
+                        {item.address}:{item.port}
+                      </div>
+                      <CopyableField label="URI" value={item.uri} />
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[#FDFDFD]/75">
+                  {fa ? "هاست‌های حذف‌شده و علت" : "Excluded Hosts & Reasons"} ({preview.data.excluded.length})
+                </h3>
+                {preview.data.excluded.length === 0 ? (
+                  <div className="rounded-xl bg-[#161616] p-3 text-[#FDFDFD]/60">
+                    {fa ? "همهٔ هاست‌های کاتالوگ منتشر شدند." : "All catalog hosts were published."}
+                  </div>
+                ) : (
+                  preview.data.excluded.map((item, idx) => (
+                    <div
+                      key={`${item.host_id ?? idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#161616] px-3.5 py-2.5 border border-[#6E6E6E]/25"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#FDFDFD] truncate">{item.remark}</div>
+                        <div className="font-mono text-[11px] text-[#FDFDFD]/60">
+                          {item.inbound_tag}
+                        </div>
+                      </div>
+                      <Badge tone="orange">{exclusionReasonLabel(item.reason, fa)}</Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </Drawer.Content>
+      </Drawer.Portal>
+    </Drawer.Root>
+  );
+}
+
 export function HostsPage() {
   const { locale } = useI18n();
   const fa = locale === "fa";
+  const navigate = useNavigate();
   const cache = useQueryClient();
   const catalog = useQuery(hostQuery);
   const ibs = useQuery({
@@ -392,23 +843,25 @@ export function HostsPage() {
   const nodes = useQuery({ queryKey: ["nodes"], queryFn: opsApi.listNodes });
   const hosts = catalog.data?.hosts ?? [];
   const available = (ibs.data ?? []).filter(standard);
-  const [search, query] = useState("");
+  const [search, setSearch] = useState("");
   const [filter, setFilter] = useState(
     () => new URLSearchParams(location.search).get("inbound") || "all",
   );
   const [status, setStatus] = useState("all");
   const [security, setSecurity] = useState("all");
-  const [user, setUser] = useState("all");
-  const [cards, layout] = useState(
+  const [userStatus, setUserStatus] = useState("all");
+  const [cards, setCards] = useState(
     () => localStorage.getItem("host-view") === "cards",
   );
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<{ host: Host; source: Catalog } | null>(
     null,
   );
   const [error, setError] = useState<string | null>(null);
-  const [selected, select] = useState<string[]>([]);
-  const [drag, dragging] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [drag, setDrag] = useState<string | null>(null);
+
   const inbound = (h: Host) => available.find((i) => i.id === h.inbound_id);
   const filtered = hosts.filter((h) => {
     const p = h.profile;
@@ -419,7 +872,7 @@ export function HostsPage() {
           ? !inbound(h)
           : status === (p.disabled ? "off" : "on"))) &&
       (security === "all" || (p.security || "inherit") === security) &&
-      (user === "all" || !p.statuses.length || p.statuses.includes(user)) &&
+      (userStatus === "all" || !p.statuses.length || p.statuses.includes(userStatus)) &&
       [p.remark, ...p.addresses, ...p.sni, ...p.http_hosts, inbound(h)?.tag]
         .join(" ")
         .toLowerCase()
@@ -428,6 +881,9 @@ export function HostsPage() {
   });
   const sortable = filtered.length === hosts.length && !busy;
   const chosen = filtered.filter((h) => selected.includes(h.id));
+  const activeCount = hosts.filter((h) => !h.profile.disabled && Boolean(inbound(h))).length;
+  const missingCount = hosts.filter((h) => !inbound(h)).length;
+
   const save = async (next: Host[], source = catalog.data) => {
     if (!source || busy) return;
     setBusy(true);
@@ -439,8 +895,8 @@ export function HostsPage() {
       });
       cache.setQueryData(hostQuery.queryKey, result);
       setDraft(null);
-      select([]);
-      toast.success(fa ? "تغییرات ذخیره شد" : "Changes saved");
+      setSelected([]);
+      toast.success(fa ? "تغییرات هاست ذخیره شد" : "Host catalog saved");
     } catch (err) {
       setError(String(err));
       await catalog.refetch();
@@ -448,67 +904,108 @@ export function HostsPage() {
       setBusy(false);
     }
   };
+
   const start = (h: Host) => {
     if (catalog.data) {
       setError(null);
       setDraft({ host: h, source: catalog.data });
     }
   };
+
   const move = (id: string, to: number) => {
     const next = [...hosts];
     const from = hosts.findIndex((h) => h.id === id);
-    if (!sortable || from < 0 || to < 0 || to >= hosts.length || from === to)
-      return;
+    if (!sortable || from < 0 || to < 0 || to >= hosts.length || from === to) return;
     next.splice(to, 0, ...next.splice(from, 1));
     void save(next);
   };
+
   const toggle = (group: Host[], disabled: boolean) =>
     void save(
       hosts.map((h) =>
         group.includes(h) ? { ...h, profile: { ...h.profile, disabled } } : h,
       ),
     );
-  const remove = (group: Host[]) => (
+
+  const removeAction = (group: Host[]) => (
     <ConfirmAction
       disabled={busy}
       label={fa ? "حذف" : "Delete"}
       description={
         group.map((h) => h.profile.remark).join(" · ") +
         (fa
-          ? " — حذف آخرین هاست، آدرس پیش‌فرض اینباند را برمی‌گرداند. برای توقف انتشار، هاست را غیرفعال کنید."
-          : " — Removing the last host restores the default address. Disable to stop publishing.")
+          ? " — حذف آخرین هاست، آدرس پیش‌فرض اینباند را برمی‌گرداند. برای توقف انتشار بدون افشای IP نود، هاست را غیرفعال کنید."
+          : " — Removing the last host restores the default address. Disable to stop publishing without revealing the node IP.")
       }
       run={() => save(hosts.filter((h) => !group.includes(h)))}
     />
   );
+
   const issue = catalog.error || ibs.error;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2, ease: EASE_OUT }}
       className="space-y-5"
     >
       <header className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-semibold">
+          <h1 className="text-xl font-semibold tracking-tight text-[#FDFDFD]">
             {fa ? "هاست‌های اشتراک" : "Subscription Hosts"}
           </h1>
-          <p className="text-sm mt-1 text-[#FDFDFD]/70">
+          <p className="text-xs text-[#FDFDFD]/65 mt-0.5">
             {fa
-              ? "ترتیب و آدرس کانفیگ‌های نمایش‌داده‌شده به کاربران"
-              : "Manage which endpoints appear in subscriptions and in what order."}
+              ? "مدیریت مستقل آدرس‌ها، پورت‌ها، امنیت TLS/Transport، اولویت و پیش‌نمایش خروجی اشتراک"
+              : "Independent endpoints, multi-address pools, TLS/transport overrides, priority order, and live preview."}
           </p>
         </div>
-        <Button
-          disabled={busy || !available.length || !catalog.data}
-          onClick={() =>
-            start(createHost(filter === "all" ? available[0]?.id : filter))
-          }
-        >
-          <Plus size={16} />
-          {fa ? "افزودن هاست" : "Add Host"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setPreviewOpen(true)}
+          >
+            <Eye size={15} />
+            {fa ? "پیش‌نمایش کاربر" : "User Preview"}
+          </Button>
+          <Button
+            size="sm"
+            disabled={busy || !available.length || !catalog.data}
+            onClick={() =>
+              start(createHost(filter === "all" ? available[0]?.id ?? null : filter))
+            }
+          >
+            <Plus size={15} />
+            {fa ? "افزودن هاست" : "Add Host"}
+          </Button>
+        </div>
       </header>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "کل هاست‌ها" : "Total Hosts"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums mt-1">{hosts.length}</div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "منتشرشده" : "Active"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums text-[#007BB5] mt-1">
+            {activeCount}
+          </div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "اینباندهای استاندارد" : "Standard Inbounds"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums mt-1">{available.length}</div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "اینباند مفقود" : "Missing Inbound"}</div>
+          <div className={`text-xl font-semibold font-mono tabular-nums mt-1 ${missingCount > 0 ? "text-[#F08700]" : "text-[#FDFDFD]"}`}>
+            {missingCount}
+          </div>
+        </Card>
+      </div>
+
       {!draft && (
         <InlineAlert
           message={error ?? issue?.message ?? null}
@@ -519,33 +1016,34 @@ export function HostsPage() {
           }}
         />
       )}
+
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap gap-3 items-center">
-          <label className="relative flex-1 min-w-44">
-            <Search size={16} className="absolute start-3 top-3" />
+          <div className="relative flex-1 min-w-48">
+            <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-[#6E6E6E]" />
             <Input
-              className="ps-10"
+              className="ps-9 h-9 text-xs"
               value={search}
-              onChange={(e) => query(e.target.value)}
+              onChange={(e) => setSearch(e.target.value)}
               placeholder={
-                fa ? "نام، آدرس، تگ یا SNI" : "Name, address, tag or SNI"
+                fa ? "جست‌وجوی عنوان، آدرس، تگ یا SNI..." : "Search remark, address, tag, or SNI..."
               }
             />
-          </label>
-          <div className="flex items-center gap-1">
-            <span className="font-mono text-xs me-2">
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="font-mono text-xs text-[#FDFDFD]/70 me-1">
               {filtered.length} / {hosts.length}
             </span>
             <Button
               size="icon"
               variant="ghost"
-              title={fa ? "تغییر نما" : "Change View"}
+              title={fa ? "تغییر نما" : "Toggle View"}
               onClick={() => {
                 localStorage.setItem("host-view", cards ? "list" : "cards");
-                layout(!cards);
+                setCards(!cards);
               }}
             >
-              {cards ? <List size={18} /> : <LayoutGrid size={18} />}
+              {cards ? <List size={17} /> : <LayoutGrid size={17} />}
             </Button>
           </div>
         </div>
@@ -562,8 +1060,8 @@ export function HostsPage() {
             value={status}
             onValueChange={setStatus}
             options={[
-              { value: "all", label: fa ? "همه هاست‌ها" : "All Hosts" },
-              { value: "on", label: fa ? "فعال" : "Enabled" },
+              { value: "all", label: fa ? "همه وضعیت‌ها" : "All States" },
+              { value: "on", label: fa ? "فعال" : "Published" },
               { value: "off", label: fa ? "غیرفعال" : "Disabled" },
               {
                 value: "missing",
@@ -575,21 +1073,18 @@ export function HostsPage() {
             value={security}
             onValueChange={setSecurity}
             options={[
-              {
-                value: "all",
-                label: fa ? "همه تنظیمات امنیتی" : "All Security",
-              },
-              { value: "inherit", label: fa ? "از اینباند" : "Inherited" },
+              { value: "all", label: fa ? "همه تنظیمات امنیتی" : "All Security" },
+              { value: "inherit", label: fa ? "ارث‌بری از اینباند" : "Inherited" },
               { value: "tls", label: "TLS" },
               { value: "none", label: fa ? "بدون TLS" : "None" },
             ]}
           />
           <AppSelect
-            value={user}
-            onValueChange={setUser}
+            value={userStatus}
+            onValueChange={setUserStatus}
             options={[
-              { value: "all", label: fa ? "همه کاربران" : "All Users" },
-              ...statuses.map(([value, f, e]) => ({
+              { value: "all", label: fa ? "همه وضعیت‌های کاربر" : "All User Statuses" },
+              ...STATUS_OPTIONS.map(([value, f, e]) => ({
                 value,
                 label: fa ? f : e,
               })),
@@ -597,55 +1092,65 @@ export function HostsPage() {
           />
         </div>
       </Card>
-      {!!filtered.length && (
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="flex items-center gap-2">
-            <Switch
-              size="sm"
-              checked={chosen.length === filtered.length}
-              onCheckedChange={(v) =>
-                select(v ? filtered.map((h) => h.id) : [])
-              }
-            />
-            {fa ? "انتخاب همه" : "Select All"} ({chosen.length})
-          </label>
-          {chosen.length ? (
-            <>
-              <Button
+
+      <AnimatePresence>
+        {filtered.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#242424] border border-[#6E6E6E]/25 px-4 py-2.5 text-xs"
+          >
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Switch
                 size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => toggle(chosen, false)}
-              >
-                {fa ? "فعال‌سازی" : "Enable"}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => toggle(chosen, true)}
-              >
-                {fa ? "غیرفعال‌سازی" : "Disable"}
-              </Button>
-              {remove(chosen)}
-            </>
-          ) : (
-            <span className="flex items-center gap-1 text-[#FDFDFD]/70">
-              <ArrowUpDown size={14} />
-              {sortable
-                ? fa
-                  ? "برای تغییر ترتیب، ردیف را بکشید یا از فلش‌ها استفاده کنید."
-                  : "Drag or use arrows to reorder."
-                : fa
-                  ? "برای مرتب‌سازی فیلترها را بردارید."
-                  : "Clear filters to reorder."}
-            </span>
-          )}
-        </div>
-      )}
+                checked={chosen.length === filtered.length && filtered.length > 0}
+                onCheckedChange={(v) =>
+                  setSelected(v ? filtered.map((h) => h.id) : [])
+                }
+              />
+              <span>
+                {fa ? "انتخاب همه" : "Select All"} ({chosen.length})
+              </span>
+            </label>
+            {chosen.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => toggle(chosen, false)}
+                >
+                  {fa ? "فعال‌سازی گروهی" : "Enable Selected"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => toggle(chosen, true)}
+                >
+                  {fa ? "غیرفعال‌سازی گروهی" : "Disable Selected"}
+                </Button>
+                {removeAction(chosen)}
+              </div>
+            ) : (
+              <span className="flex items-center gap-1.5 text-[#FDFDFD]/65">
+                <ArrowUpDown size={13} />
+                {sortable
+                  ? fa
+                    ? "برای تغییر ترتیب، ردیف را بکشید یا از دکمه‌های بالا/پایین استفاده کنید."
+                    : "Drag rows or use arrows to reorder priority."
+                  : fa
+                    ? "برای مرتب‌سازی فیلترها را پاک کنید."
+                    : "Clear filters to reorder."}
+              </span>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <div
         className={
-          cards ? "grid gap-3 md:grid-cols-2 xl:grid-cols-3" : "space-y-2"
+          cards ? "grid gap-3 md:grid-cols-2 xl:grid-cols-3" : "space-y-2.5"
         }
       >
         {filtered.map((h, index) => {
@@ -660,27 +1165,30 @@ export function HostsPage() {
               onDrop={(e) => {
                 e.preventDefault();
                 if (drag) move(drag, index);
-                dragging(null);
+                setDrag(null);
               }}
             >
               <Card
                 className={
-                  "p-4 h-full flex gap-4 " +
+                  "p-4 h-full flex gap-4 hover-lift " +
                   (cards
                     ? "flex-col"
                     : "flex-col xl:flex-row xl:items-center ") +
-                  (selectedNow ? " ring-1 ring-[#007BB5]" : "")
+                  (selectedNow ? " border-[#007BB5]" : "")
                 }
               >
-                <div className="flex gap-3 items-center min-w-0 flex-1">
+                <div className="flex gap-3 items-start xl:items-center min-w-0 flex-1">
                   <div
                     draggable={sortable}
                     onDragStart={(e) => {
                       e.dataTransfer.setData("text/plain", h.id);
-                      dragging(h.id);
+                      setDrag(h.id);
                     }}
-                    onDragEnd={() => dragging(null)}
-                    className={sortable ? "cursor-grab" : "opacity-30"}
+                    onDragEnd={() => setDrag(null)}
+                    className={
+                      "mt-0.5 xl:mt-0 " +
+                      (sortable ? "cursor-grab text-[#6E6E6E] hover:text-[#FDFDFD]" : "opacity-30")
+                    }
                   >
                     <GripVertical size={17} />
                   </div>
@@ -689,51 +1197,60 @@ export function HostsPage() {
                     aria-label={p.remark}
                     checked={selectedNow}
                     onCheckedChange={(v) =>
-                      select(
+                      setSelected(
                         v
                           ? [...selected, h.id]
                           : selected.filter((id) => id !== h.id),
                       )
                     }
                   />
-                  <div className="min-w-0">
-                    <strong className="block text-sm break-words">
-                      {p.remark}
-                    </strong>
-                    <div className="flex flex-wrap gap-2 mt-1 text-xs">
-                      <bdi>
-                        {ib?.tag ??
-                          (fa ? "اینباند نامعتبر" : "Missing Inbound")}
-                      </bdi>
-                      {ib && (
-                        <Badge tone="grey">{ib.protocol.toUpperCase()}</Badge>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm text-[#FDFDFD] break-words">
+                        {p.remark}
+                      </span>
+                      {p.disabled || !ib?.is_enabled ? (
+                        <Badge tone="orange">{fa ? "غیرفعال" : "Inactive"}</Badge>
+                      ) : (
+                        <Badge tone="blue">{fa ? "فعال" : "Active"}</Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#FDFDFD]/70">
+                      <span className="font-mono">
+                        {ib?.tag ?? (fa ? "اینباند مفقود" : "Missing Inbound")}
+                      </span>
+                      {ib && <Badge tone="grey">{ib.protocol.toUpperCase()}</Badge>}
+                      {p.xhttp_mode && <Badge tone="grey">{p.xhttp_mode}</Badge>}
+                      {p.statuses.length > 0 && (
+                        <Badge tone="grey">{p.statuses.join(", ")}</Badge>
                       )}
                       {h.legacy_node_id && (
                         <Badge tone="orange">
-                          {nodes.data?.find((n) => n.id === h.legacy_node_id)
-                            ?.name ?? (fa ? "نود حذف شده" : "Missing Node")}
+                          {nodes.data?.find((n) => n.id === h.legacy_node_id)?.name ??
+                            (fa ? "نود حذف‌شده" : "Missing Node")}
                         </Badge>
                       )}
                     </div>
                   </div>
                 </div>
-                <div className="flex-1 min-w-0 text-xs">
-                  <div dir="ltr" className="font-mono break-all">
+
+                <div className="flex-1 min-w-0 text-xs space-y-1 rounded-lg bg-[#161616] px-3 py-2 border border-[#6E6E6E]/20">
+                  <div dir="ltr" className="font-mono text-[#FDFDFD]/90 break-all">
                     {p.addresses.join(", ")}
                   </div>
-                  <div className="mt-1 flex gap-2 text-[#FDFDFD]/70">
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-[#FDFDFD]/65">
                     <span>
-                      {fa ? "پورت" : "Port"} {p.port ?? ib?.port ?? "—"}
+                      {fa ? "پورت" : "Port"}: {p.port ?? ib?.port ?? "—"}
                     </span>
                     <span>
-                      {p.security.toUpperCase() ||
-                        (fa ? "امنیت اینباند" : "Inherited")}
+                      {fa ? "امنیت" : "Sec"}:{" "}
+                      {p.security ? p.security.toUpperCase() : fa ? "ارث‌بری" : "Inherit"}
                     </span>
-                    {(!ib?.is_enabled || p.disabled) && (
-                      <Badge tone="orange">{fa ? "غیرفعال" : "Inactive"}</Badge>
-                    )}
+                    {p.sni.length > 0 && <span>SNI: {p.sni[0]}</span>}
+                    {p.allow_insecure && <span className="text-[#F08700]">Insecure</span>}
                   </div>
                 </div>
+
                 <div className="flex flex-wrap gap-1 items-center">
                   <Switch
                     aria-label={fa ? "انتشار" : "Publish"}
@@ -744,7 +1261,7 @@ export function HostsPage() {
                   <Button
                     size="icon"
                     variant="ghost"
-                    disabled={!sortable || !index}
+                    disabled={!sortable || index === 0}
                     title={fa ? "بالاتر" : "Move Up"}
                     onClick={() => move(h.id, index - 1)}
                   >
@@ -781,48 +1298,56 @@ export function HostsPage() {
                   </Button>
                   <Button
                     size="sm"
-                    variant="ghost"
+                    variant="secondary"
                     disabled={busy}
                     onClick={() => start(h)}
                   >
-                    <Pencil size={14} />
+                    <Pencil size={13} />
                     {fa ? "ویرایش" : "Edit"}
                   </Button>
-                  {remove([h])}
+                  {removeAction([h])}
                 </div>
               </Card>
             </motion.div>
           );
         })}
       </div>
-      {!filtered.length && !issue && (
-        <Card className="p-8 flex flex-col gap-3 items-center text-center">
-          <Globe size={30} className="text-[#007BB5]" />
-          <strong>
+
+      {filtered.length === 0 && !issue && (
+        <Card className="p-10 flex flex-col gap-3 items-center text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#161616] text-[#007BB5]">
+            <Globe size={24} />
+          </div>
+          <strong className="text-sm text-[#FDFDFD]">
             {catalog.isPending || ibs.isPending
               ? fa
-                ? "در حال دریافت…"
-                : "Loading…"
+                ? "در حال دریافت هاست‌ها…"
+                : "Loading Hosts…"
               : hosts.length
                 ? fa
-                  ? "نتیجه‌ای پیدا نشد"
-                  : "No results"
+                  ? "هاستی با این فیلتر پیدا نشد"
+                  : "No Matching Hosts"
                 : fa
-                  ? "هنوز هاستی نساخته‌اید"
-                  : "No hosts yet"}
+                  ? "هنوز هاستی تعریف نشده است"
+                  : "No Subscription Hosts Yet"}
           </strong>
-          <p className="text-sm leading-6 max-w-lg">
+          <p className="text-xs text-[#FDFDFD]/65 leading-6 max-w-md">
             {fa
-              ? "هاست‌های جدید از اینباند تنظیمات می‌گیرند. برای Worker و Split-IP از ویرایشگر اینباند استفاده کنید."
-              : "Hosts inherit inbound settings. Configure Worker and Split-IP in the inbound editor."}
+              ? "هاست‌ها تنظیمات TLS، پورت و آدرس اشتراک را از اینباند ارث می‌برند یا بازنویسی می‌کنند. Worker و Split-IP در صفحه اینباندها تنظیم می‌شوند."
+              : "Hosts inherit or override inbound TLS, port, and public addresses. Worker and Split-IP remain managed in Inbounds."}
           </p>
-          <a className="underline" href={getBasePath() + "/inbounds"}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void navigate({ to: "/inbounds" })}
+          >
             {fa ? "مدیریت اینباندها" : "Manage Inbounds"}
-          </a>
+          </Button>
         </Card>
       )}
+
       {draft && (
-        <Editor
+        <HostEditorDialog
           initial={draft.host}
           inbounds={available}
           busy={busy}
@@ -842,6 +1367,8 @@ export function HostsPage() {
           }}
         />
       )}
+
+      <HostPreviewDrawer open={previewOpen} onOpenChange={setPreviewOpen} fa={fa} />
     </motion.div>
   );
 }

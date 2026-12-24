@@ -234,9 +234,42 @@ pub async fn delete_subscription(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(crate) fn effective_status(sub: &SubscriptionProfile) -> &'static str {
+    if sub.status == "disabled" {
+        return "disabled";
+    }
+    if sub.status == "expired" || sub.expire_at.is_some_and(|t| t <= Utc::now()) {
+        return "expired";
+    }
+    if sub.status == "limited"
+        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
+    {
+        return "limited";
+    }
+    if sub.status == "on_hold" {
+        return "on_hold";
+    }
+    "active"
+}
+
+pub(crate) async fn resolve_subscription_inbounds(
+    state: &AppState,
+    sub: &SubscriptionProfile,
+    status: &str,
+) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
+    if !matches!(status, "active" | "on_hold") {
+        let catalog = state.db.host_catalog().await?;
+        let all = state.db.list_inbounds().await?;
+        let notices = super::hosts::expand_status_notices(&all, &catalog, sub, status);
+        return Ok((notices, 0));
+    }
+    visible_inbounds(state, sub, status).await
+}
+
 async fn visible_inbounds(
     state: &AppState,
     sub: &didvan_shared::SubscriptionProfile,
+    status: &str,
 ) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
     let id = sub.id;
     let mut seen = std::collections::HashSet::new();
@@ -290,7 +323,7 @@ async fn visible_inbounds(
                 visible.push(remote);
             }
         }
-        super::hosts::expand(&mut visible, before, node.id, &catalog, sub, &mut seen);
+        super::hosts::expand(&mut visible, before, node.id, &catalog, sub, status, &mut seen);
         if visible.len() > before || (node.is_local && !crate::sync::managed()) {
             count += 1;
         }
@@ -312,12 +345,7 @@ pub async fn subscription_uris(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
-    if !matches!(sub.status.as_str(), "active" | "on_hold")
-        || sub.expire_at.is_some_and(|t| t <= Utc::now())
-        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
-    {
-        return Err(ApiError::NotFound("subscription not available".into()));
-    }
+    let status = effective_status(&sub);
     if auth.admin.role == AdminRole::Reseller
         && state
             .db
@@ -330,7 +358,10 @@ pub async fn subscription_uris(
             "subscription belongs to another owner".into(),
         ));
     }
-    let (inbounds, _) = visible_inbounds(&state, &sub).await?;
+    let (inbounds, _) = resolve_subscription_inbounds(&state, &sub, status).await?;
+    if !matches!(status, "active" | "on_hold") && inbounds.is_empty() {
+        return Err(ApiError::NotFound("subscription not available".into()));
+    }
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
@@ -351,13 +382,11 @@ pub async fn public_portal_data(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
-    if !matches!(sub.status.as_str(), "active" | "on_hold")
-        || sub.expire_at.is_some_and(|t| t <= Utc::now())
-        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
-    {
+    let status = effective_status(&sub);
+    if !matches!(status, "active" | "on_hold") {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let (inbounds, online_nodes) = visible_inbounds(&state, &sub).await?;
+    let (inbounds, online_nodes) = visible_inbounds(&state, &sub, status).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
@@ -408,6 +437,84 @@ fn subscription_format<'a>(query: &'a SubFormatQuery, headers: &HeaderMap) -> &'
     })
 }
 
+async fn resolve_template(
+    state: &AppState,
+    raw_format: &str,
+) -> Result<Option<super::templates::Template>, ApiError> {
+    if let Some(key) = raw_format.strip_prefix("profile-") {
+        let tpl = super::templates::read(state)
+            .await?
+            .into_iter()
+            .find(|t| t.id.to_string() == key)
+            .ok_or_else(|| ApiError::NotFound("Client template unavailable".into()))?;
+        Ok(Some(tpl))
+    } else {
+        Ok(None)
+    }
+}
+
+fn render_payload(
+    format: &str,
+    host: &str,
+    sub: &SubscriptionProfile,
+    inbounds: &[didvan_shared::InboundRecord],
+    bindings: &[didvan_shared::UserInboundBinding],
+) -> (&'static str, String) {
+    if format == "base64" || format == "raw" {
+        use base64::Engine;
+        let raw = build_share_uris(host, None, sub, inbounds, bindings)
+            .into_iter()
+            .map(|u| u.uri)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if format == "raw" {
+            ("text/plain; charset=utf-8", raw)
+        } else {
+            (
+                "text/plain; charset=utf-8",
+                base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()),
+            )
+        }
+    } else {
+        render_subscription(
+            format,
+            host,
+            None,
+            sub,
+            inbounds,
+            std::iter::empty(),
+            bindings,
+        )
+    }
+}
+
+fn build_sub_response(
+    sub: &SubscriptionProfile,
+    content_type: &str,
+    body: String,
+    interval: u8,
+) -> Response {
+    let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
+    let userinfo = format!(
+        "upload=0; download={}; total={}; expire={expire_ts}",
+        sub.traffic_used_bytes, sub.traffic_limit_bytes
+    );
+    let mut resp = body.into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    if let Ok(ct) = HeaderValue::from_str(content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
+        resp.headers_mut().insert("subscription-userinfo", ui);
+    }
+    resp.headers_mut().insert(
+        "profile-update-interval",
+        HeaderValue::from(u16::from(interval)),
+    );
+    resp
+}
+
 pub async fn public_sub_endpoint(
     State(state): State<AppState>,
     req_host: Option<Host>,
@@ -424,32 +531,30 @@ pub async fn public_sub_endpoint(
         .get_subscription_by_token(&token)
         .await?
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
-    if !matches!(sub.status.as_str(), "active" | "on_hold")
-        || sub.expire_at.is_some_and(|t| t <= Utc::now())
-        || (sub.traffic_limit_bytes > 0 && sub.traffic_used_bytes >= sub.traffic_limit_bytes)
-    {
+    let status = effective_status(&sub);
+    let active_user = matches!(status, "active" | "on_hold");
+    let (mut inbounds, _) = resolve_subscription_inbounds(&state, &sub, status).await?;
+    if !active_user && inbounds.is_empty() {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let (inbounds, _) = visible_inbounds(&state, &sub).await?;
-    if inbounds.is_empty() && crate::sync::managed() {
+    if active_user && inbounds.is_empty() && crate::sync::managed() {
         return Ok((
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "15"), (header::CACHE_CONTROL, "no-store")],
             "No confirmed route available",
-        ).into_response());
+        )
+            .into_response());
     }
     let bindings = state.db.list_all_user_inbound_bindings().await?;
-    let host_str = req_host.as_ref().map(|h| h.0.as_str());
-    let host = resolve_panel_host(host_str, &headers, &uri);
-
-    let format = subscription_format(&query, &headers);
-    let template = if let Some(key) = format.strip_prefix("profile-") {
-        Some(super::templates::read(&state).await?.into_iter().find(|t|t.id.to_string()==key)
-            .ok_or_else(||ApiError::NotFound("Client template unavailable".into()))?)
-    } else {None};
-    let format = template.as_ref().map_or(format,|t|t.format.as_str());
-    let mut inbounds = inbounds;
-    inbounds.retain(|ib| ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib,sub.id,&bindings));
+    let host = resolve_panel_host(req_host.as_ref().map(|h| h.0.as_str()), &headers, &uri);
+    let raw_format = subscription_format(&query, &headers);
+    let template = resolve_template(&state, raw_format).await?;
+    let format = template.as_ref().map_or(raw_format, |t| t.format.as_str());
+    if active_user {
+        inbounds.retain(|ib| {
+            ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib, sub.id, &bindings)
+        });
+    }
     if matches!(format, "singbox" | "clash") {
         inbounds.retain(|ib| !crate::share_uri::is_split(&ib.transport_json));
         if inbounds.is_empty() {
@@ -467,57 +572,19 @@ pub async fn public_sub_endpoint(
     {
         return Ok((StatusCode::NOT_ACCEPTABLE, "No Split-IP routes").into_response());
     }
-    if let Some(t)=&template {
-        inbounds.sort_by_key(|ib|ib.sub_sort_order);
-        t.prepare(&mut inbounds,&sub.username);
+    if let Some(t) = &template {
+        inbounds.sort_by_key(|ib| ib.sub_sort_order);
+        t.prepare(&mut inbounds, &sub.username);
     }
-    let (content_type, body) = if format == "base64" || format == "raw" {
-        use base64::Engine;
-        let all_uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);
-        let raw = all_uris
-            .into_iter()
-            .map(|u| u.uri)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if format == "raw" {
-            ("text/plain; charset=utf-8", raw)
-        } else {
-            (
-                "text/plain; charset=utf-8",
-                base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()),
-            )
-        }
-    } else {
-        render_subscription(
-            format,
-            &host,
-            None,
-            &sub,
-            &inbounds,
-            std::iter::empty(),
-            &bindings,
-        )
-    };
-    let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
-    let userinfo = format!(
-        "upload=0; download={}; total={}; expire={expire_ts}",
-        sub.traffic_used_bytes, sub.traffic_limit_bytes
-    );
-
+    let (content_type, raw_body) = render_payload(format, &host, &sub, &inbounds, &bindings);
     super::devices::record(&state, sub.id, &headers, format).await?;
-    let interval=template.as_ref().map_or(12,|t|t.interval);
-    let body=if let Some(t)=template{ t.render(body)? }else{body};
-    let mut resp = body.into_response();
-    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
-    if let Ok(ct) = HeaderValue::from_str(content_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
-        resp.headers_mut().insert("subscription-userinfo", ui);
-    }
-    resp.headers_mut()
-        .insert("profile-update-interval", HeaderValue::from(u16::from(interval)));
-    Ok(resp)
+    let interval = template.as_ref().map_or(12, |t| t.interval);
+    let body = if let Some(t) = template {
+        t.render(raw_body)?
+    } else {
+        raw_body
+    };
+    Ok(build_sub_response(&sub, content_type, body, interval))
 }
 
 #[cfg(test)]

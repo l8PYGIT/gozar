@@ -395,6 +395,183 @@ pub async fn create_user(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
+async fn apply_bulk_quota_or_expiry(
+    state: &AppState,
+    auth: &AuthContext,
+    user: &UserRecord,
+    req: &BulkUserActionRequest,
+) -> Result<(), ApiError> {
+    let id = user.id;
+    if req.action == "add_data" {
+        let delta_gb = req
+            .delta_gb
+            .ok_or_else(|| ApiError::BadRequest("delta_gb required".into()))?;
+        let delta_bytes = delta_gb
+            .checked_mul(1 << 30)
+            .ok_or_else(|| ApiError::BadRequest("traffic delta out of range".into()))?;
+        let next_limit = user.traffic_limit_bytes.saturating_add(delta_bytes).max(0);
+        if auth.admin.role == AdminRole::Reseller
+            && delta_bytes > 0
+            && let Some(quota) = state.db.get_reseller_quota(auth.admin.id).await?
+        {
+            let (_, used_bytes) = state.db.get_reseller_usage(auth.admin.id).await?;
+            let max_bytes = quota.max_traffic_gb.saturating_mul(1 << 30);
+            if max_bytes > 0 && used_bytes.saturating_add(delta_bytes) > max_bytes {
+                return Err(ApiError::Forbidden("reseller traffic quota exceeded".into()));
+            }
+        }
+        let reactivate =
+            user.status == "limited" && (next_limit == 0 || user.traffic_used_bytes < next_limit);
+        let _ = state
+            .db
+            .update_user_details(
+                id,
+                None,
+                reactivate.then_some("active"),
+                Some(next_limit),
+                user.expire_at,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        if reactivate {
+            sync_user_live_add(state, id).await?;
+        } else if crate::sync::managed() {
+            let _ = crate::sync::apply_local(state).await;
+        }
+        return Ok(());
+    }
+    let days = req
+        .delta_days
+        .ok_or_else(|| ApiError::BadRequest("delta_days required".into()))?;
+    let now = Utc::now();
+    let base = if days >= 0 {
+        user.expire_at.map_or(now, |dt| dt.max(now))
+    } else {
+        user.expire_at.unwrap_or(now)
+    };
+    let next_expire = base + Duration::days(i64::from(days));
+    let reactivate = user.status == "expired" && next_expire > now;
+    let _ = state
+        .db
+        .update_user_details(
+            id,
+            None,
+            reactivate.then_some("active"),
+            None,
+            Some(next_expire),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+    if reactivate {
+        sync_user_live_add(state, id).await?;
+    } else if crate::sync::managed() {
+        let _ = crate::sync::apply_local(state).await;
+    }
+    Ok(())
+}
+
+async fn apply_bulk_single(
+    state: &AppState,
+    auth: &AuthContext,
+    user: &UserRecord,
+    req: &BulkUserActionRequest,
+) -> Result<(), ApiError> {
+    let id = user.id;
+    match req.action.as_str() {
+        "enable" => {
+            let _ = state.db.update_user_status(id, "active").await?;
+            if let Err(err) = sync_user_live_add(state, id).await {
+                state.db.update_user_status(id, "disabled").await?;
+                crate::sync::drain_revocations(state).await?;
+                return Err(err);
+            }
+        }
+        "disable" => {
+            let _ = state.db.update_user_status(id, "disabled").await?;
+            sync_user_live_remove(state, &user.username).await?;
+        }
+        "reset_traffic" => {
+            state.db.reset_user_traffic(id).await?;
+            if user.status == "limited" {
+                sync_user_live_add(state, id).await?;
+            }
+        }
+        "delete" => {
+            let _ = state.db.delete_subscription(id).await?;
+            sync_user_live_remove(state, &user.username).await?;
+        }
+        "revoke_sub" => {
+            let token = password::generate_token();
+            let _ = state
+                .db
+                .update_user_details(
+                    id,
+                    None,
+                    None,
+                    None,
+                    user.expire_at,
+                    None,
+                    None,
+                    Some(&token),
+                    None,
+                    None,
+                )
+                .await?;
+            if matches!(user.status.as_str(), "active" | "on_hold") {
+                if !crate::sync::managed() {
+                    let _ = state.zurvan.api.remove_user(&user.username).await;
+                }
+                sync_user_live_add(state, id).await?;
+            }
+        }
+        "add_data" | "extend_expire" => {
+            apply_bulk_quota_or_expiry(state, auth, user, req).await?;
+        }
+        "assign_groups" => {
+            let group_ids = req
+                .group_ids
+                .clone()
+                .ok_or_else(|| ApiError::BadRequest("group_ids required".into()))?;
+            let mut updated = user.clone();
+            let patch = UpdateUserRequest {
+                email: None,
+                status: None,
+                traffic_limit_gb: None,
+                traffic_limit_bytes: None,
+                expire_days: None,
+                expire_at: None,
+                clear_expiry: None,
+                ip_limit: None,
+                reset_strategy: None,
+                rotate_token: None,
+                inbound_ids: None,
+                group_ids: Some(group_ids),
+                rate_pct: None,
+                add_raw_bytes: None,
+            };
+            update_bindings(state, &mut updated, &patch).await?;
+            if matches!(user.status.as_str(), "active" | "on_hold") {
+                if !crate::sync::managed() {
+                    let _ = state.zurvan.api.remove_user(&user.username).await;
+                }
+                sync_user_live_add(state, id).await?;
+            }
+        }
+        other => {
+            return Err(ApiError::BadRequest(format!("unknown bulk action: {other}")));
+        }
+    }
+    Ok(())
+}
+
 pub async fn bulk_user_action(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -403,43 +580,21 @@ pub async fn bulk_user_action(
     auth.require_role(AdminRole::Reseller)?;
     let _lock = state.config_lock.lock().await;
     let mut users = Vec::new();
-    for id in req.ids {
-        let user = state.db.get_user_by_id(id).await?
+    for id in &req.ids {
+        let user = state
+            .db
+            .get_user_by_id(*id)
+            .await?
             .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
         if auth.admin.role == AdminRole::Reseller && user.owner_admin_id != Some(auth.admin.id) {
-            return Err(ApiError::Forbidden("resellers can only manage their own users".into()));
+            return Err(ApiError::Forbidden(
+                "resellers can only manage their own users".into(),
+            ));
         }
         users.push(user);
     }
-    for user in users {
-        let id = user.id;
-        match req.action.as_str() {
-            "enable" => {
-                let _ = state.db.update_user_status(id, "active").await?;
-                if let Err(err) = sync_user_live_add(&state, id).await {
-                    state.db.update_user_status(id, "disabled").await?;
-                    crate::sync::drain_revocations(&state).await?;
-                    return Err(err);
-                }
-            }
-            "disable" => {
-                let _ = state.db.update_user_status(id, "disabled").await?;
-                sync_user_live_remove(&state, &user.username).await?;
-            }
-            "reset_traffic" => {
-                state.db.reset_user_traffic(id).await?;
-                if user.status == "limited" {
-                    sync_user_live_add(&state, id).await?;
-                }
-            }
-            "delete" => {
-                let _ = state.db.delete_subscription(id).await?;
-                sync_user_live_remove(&state, &user.username).await?;
-            }
-            other => {
-                return Err(ApiError::BadRequest(format!("unknown bulk action: {other}")));
-            }
-        }
+    for user in &users {
+        apply_bulk_single(&state, &auth, user, &req).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

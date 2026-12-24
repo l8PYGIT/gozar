@@ -41,6 +41,10 @@ pub struct Profile {
     pub alpn: Vec<String>,
     pub use_sni_as_host: bool,
     pub service_name: String,
+    pub allow_insecure: bool,
+    pub xhttp_mode: String,
+    pub extra: String,
+    pub random_user_agent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

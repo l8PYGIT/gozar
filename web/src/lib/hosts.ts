@@ -14,6 +14,10 @@ export type Profile = {
   alpn: string[];
   use_sni_as_host: boolean;
   service_name: string;
+  allow_insecure?: boolean;
+  xhttp_mode?: string;
+  extra?: string;
+  random_user_agent?: boolean;
 };
 export type Host = {
   id: string;
@@ -22,10 +26,38 @@ export type Host = {
   profile: Profile;
 };
 export type Catalog = { version: number; hosts: Host[] };
+export type PreviewPublishedItem = {
+  host_id: string | null;
+  inbound_id: string;
+  inbound_tag: string;
+  remark: string;
+  protocol: string;
+  address: string;
+  port: number;
+  uri: string;
+};
+export type PreviewExcludedItem = {
+  host_id: string | null;
+  inbound_id: string | null;
+  inbound_tag: string;
+  remark: string;
+  reason: string;
+};
+export type HostPreviewResponse = {
+  user_id: string;
+  username: string;
+  effective_status: string;
+  online_nodes: number;
+  published: PreviewPublishedItem[];
+  excluded: PreviewExcludedItem[];
+};
 export const hostQuery = {
   queryKey: ["host-catalog"],
   queryFn: () => apiFetch<Catalog>("/hosts"),
 };
+export function previewHost(userId: string) {
+  return apiFetch<HostPreviewResponse>(`/hosts/preview/${encodeURIComponent(userId)}`);
+}
 export function standard(ib: InboundRecord) {
   try {
     const t = JSON.parse(ib.transport_json || "{}");
@@ -65,5 +97,9 @@ export const createHost = (inbound_id: string | null): Host => ({
     alpn: [],
     use_sni_as_host: false,
     service_name: "",
+    allow_insecure: false,
+    xhttp_mode: "",
+    extra: "",
+    random_user_agent: false,
   },
 });

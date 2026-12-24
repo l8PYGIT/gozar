@@ -2,6 +2,8 @@ pub mod password;
 pub mod rate_limit;
 pub mod totp;
 
+use std::collections::BTreeMap;
+
 use axum::extract::FromRequestParts;
 use axum::http::Method;
 use axum::http::header::AUTHORIZATION;
@@ -28,6 +30,45 @@ pub struct AuthContext {
     pub token_hash: String,
 }
 
+fn parent_section(section: &str) -> &'static str {
+    match section {
+        "users" | "subscriptions" | "templates" | "presets" => "clients",
+        "nodes" | "inbounds" | "groups" | "cores" | "hosts" | "workers" => "fleet",
+        "zurvan" | "config" | "routing" => "core",
+        "monitoring" => "monitoring",
+        _ => "system",
+    }
+}
+
+fn lookup_profile_level<'a>(
+    perms: &'a BTreeMap<String, String>,
+    section: &str,
+) -> &'a str {
+    perms
+        .get(section)
+        .or_else(|| perms.get(parent_section(section)))
+        .map_or("none", String::as_str)
+}
+
+fn default_level_for_role(role: AdminRole, section: &str) -> &'static str {
+    if role == AdminRole::SuperAdmin {
+        return "write";
+    }
+    match (role, section) {
+        (
+            AdminRole::Admin,
+            "users" | "subscriptions" | "inbounds" | "groups" | "nodes" | "monitoring" | "core",
+        )
+        | (AdminRole::Reseller, "users" | "subscriptions") => "write",
+        (AdminRole::Reseller, "inbounds" | "groups")
+        | (
+            AdminRole::ReadOnly,
+            "users" | "subscriptions" | "inbounds" | "groups" | "nodes" | "monitoring",
+        ) => "read",
+        _ => "none",
+    }
+}
+
 impl AuthContext {
     pub fn require_role(&self, min_role: AdminRole) -> Result<(), ApiError> {
         if self.admin.role >= min_role {
@@ -38,6 +79,91 @@ impl AuthContext {
                 self.admin.role.as_str()
             )))
         }
+    }
+
+    pub async fn require_permission(
+        &self,
+        state: &AppState,
+        section: &str,
+        write: bool,
+    ) -> Result<(), ApiError> {
+        if self.admin.role == AdminRole::SuperAdmin {
+            return Ok(());
+        }
+        if let Some(perms) = state.db.admin_permissions(self.admin.id).await? {
+            let level = lookup_profile_level(&perms, section);
+            let allowed = if write {
+                level == "write"
+            } else {
+                matches!(level, "read" | "write")
+            };
+            if allowed && self.admin.role >= AdminRole::Admin {
+                return Ok(());
+            }
+            return Err(ApiError::Forbidden("Restricted by operator profile".into()));
+        }
+        let fallback = default_level_for_role(self.admin.role, section);
+        let allowed = if write {
+            fallback == "write"
+        } else {
+            matches!(fallback, "read" | "write")
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden(format!(
+                "role '{}' lacks required permission",
+                self.admin.role.as_str()
+            )))
+        }
+    }
+
+    pub async fn effective_permissions(
+        &self,
+        state: &AppState,
+    ) -> Result<BTreeMap<String, String>, ApiError> {
+        let sections = [
+            "users",
+            "subscriptions",
+            "hosts",
+            "inbounds",
+            "groups",
+            "nodes",
+            "cores",
+            "templates",
+            "core",
+            "monitoring",
+            "system",
+        ];
+        let mut out = BTreeMap::new();
+        if self.admin.role == AdminRole::SuperAdmin {
+            for s in sections {
+                out.insert(s.to_owned(), "write".to_owned());
+            }
+            return Ok(out);
+        }
+        let profile = state.db.admin_permissions(self.admin.id).await?;
+        for s in sections {
+            let lvl = if let Some(ref perms) = profile {
+                if self.admin.role >= AdminRole::Admin {
+                    lookup_profile_level(perms, s)
+                } else {
+                    let base = default_level_for_role(self.admin.role, s);
+                    let prof = lookup_profile_level(perms, s);
+                    if base == "none" || prof == "none" {
+                        "none"
+                    } else if base == "read" || prof == "read" {
+                        "read"
+                    } else {
+                        "write"
+                    }
+                }
+            } else {
+                default_level_for_role(self.admin.role, s)
+            };
+            out.insert(s.to_owned(), lvl.to_owned());
+        }
+        Ok(out)
     }
 }
 
@@ -179,17 +305,26 @@ impl FromRequestParts<AppState> for AuthContext {
             let resource = route.split('/').next().unwrap_or_default();
             let section = match resource {
                 "auth" => None,
-                "users" | "subscriptions" | "presets" => Some("clients"),
-                "nodes" | "inbounds" | "inbound-groups" | "cores" | "hosts" | "workers" => Some("fleet"),
+                "users" | "presets" | "next-plans" => Some("users"),
+                "subscriptions" => Some("subscriptions"),
+                "client-templates" => Some("templates"),
+                "hosts" => Some("hosts"),
+                "nodes" => Some("nodes"),
+                "inbounds" => Some("inbounds"),
+                "inbound-groups" => Some("groups"),
+                "cores" => Some("cores"),
+                "workers" => Some("workers"),
                 "zurvan" | "config" | "dns" | "rule-sets" | "outbounds" | "routing-rules" | "certificates" => Some("core"),
                 "traffic" | "diagnostics" | "audit-logs" => Some("monitoring"),
                 _ => Some("system"),
             };
             if let Some(section) = section
-                && let Some(level) = state.db.permission(ctx.admin.id, section).await?
-                && level != "write" && (is_mutating || level != "read")
+                && let Some(perms) = state.db.admin_permissions(ctx.admin.id).await?
             {
-                return Err(ApiError::Forbidden("Restricted by operator profile".into()));
+                let level = lookup_profile_level(&perms, section);
+                if level != "write" && (is_mutating || level != "read") {
+                    return Err(ApiError::Forbidden("Restricted by operator profile".into()));
+                }
             }
         }
         if is_mutating && ctx.scope.as_deref() == Some("read_only") && ctx.edge.is_none() {

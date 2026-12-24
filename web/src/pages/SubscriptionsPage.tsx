@@ -36,9 +36,18 @@ export function SubscriptionsPage() {
   });
 
   const auth = useQuery({ queryKey: ["auth-status"], queryFn: api.authStatus });
+  const perms = useQuery({
+    queryKey: ["auth-permissions"],
+    queryFn: api.myPermissions,
+    enabled: Boolean(auth.data?.authenticated),
+  });
+  const canTemplates =
+    auth.data?.admin?.role === "super_admin" ||
+    perms.data?.permissions?.templates === "read" ||
+    perms.data?.permissions?.templates === "write";
   const templates = useQuery({
     ...templateQuery,
-    enabled: auth.data?.admin?.role === "super_admin",
+    enabled: canTemplates,
   });
   const [search, query] = useState("");
   const [format, choose] = useState("auto");
@@ -108,7 +117,7 @@ export function SubscriptionsPage() {
       </motion.div>
 
       <InlineAlert message={errorMsg} onDismiss={() => setErrorMsg(null)} />
-      {auth.data?.admin?.role === "super_admin" &&
+      {canTemplates &&
         (templates.data ? (
           <ClientTemplates
             fa={locale === "fa"}
@@ -274,7 +283,7 @@ export function SubscriptionsPage() {
       >
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 bg-[#161616]/80 backdrop-blur-sm z-40" />
-          <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-md bg-[#242424] border-s border-[#6E6E6E]/35 p-6 z-50 flex flex-col gap-4 overflow-y-auto text-[#FDFDFD]">
+          <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-md bg-[#242424] border-s border-[#6E6E6E]/35 p-6 z-50 flex flex-col gap-4 overflow-y-auto overflow-x-hidden text-[#FDFDFD] box-border">
             <Drawer.Title className="text-base font-semibold">
               {locale === "fa" ? "اشتراک و دستگاه‌ها" : "Share & Devices"} ·{" "}
               {selectedSub?.username}

@@ -252,11 +252,20 @@ fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
             if let Some(m) = json_str(tr, "mode") {
                 params.push(format!("mode={}", url_encode(m)));
             }
+            let mut extra_obj = tr
+                .get("extra")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             if let Some(xmux) = tr.get("xmux").filter(|v| v.is_object()) {
-                let extra = serde_json::json!({ "xmux": xmux });
-                if let Ok(extra_str) = serde_json::to_string(&extra) {
-                    params.push(format!("extra={}", url_encode(&extra_str)));
-                }
+                extra_obj
+                    .entry("xmux".to_owned())
+                    .or_insert_with(|| xmux.clone());
+            }
+            if !extra_obj.is_empty()
+                && let Ok(extra_str) = serde_json::to_string(&Value::Object(extra_obj))
+            {
+                params.push(format!("extra={}", url_encode(&extra_str)));
             }
         }
         "grpc" => {

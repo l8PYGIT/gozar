@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -18,9 +19,12 @@ use tracing::debug;
 use crate::auth::AuthContext;
 use crate::state::AppState;
 
+const MAX_LOG_HISTORY: usize = 300;
+
 #[derive(Debug, Clone)]
 pub struct EventBus {
     tx: broadcast::Sender<WsServerEvent>,
+    logs: Arc<Mutex<VecDeque<StreamLogEntry>>>,
 }
 
 impl Default for EventBus {
@@ -32,11 +36,41 @@ impl Default for EventBus {
 impl EventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity);
-        Self { tx }
+        Self {
+            tx,
+            logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_HISTORY))),
+        }
     }
 
     pub fn publish(&self, event: WsServerEvent) {
+        if let WsServerEvent::Log(ref entry) = event
+            && let Ok(mut guard) = self.logs.lock()
+        {
+            if guard.len() >= MAX_LOG_HISTORY {
+                guard.pop_front();
+            }
+            guard.push_back(entry.clone());
+        }
         let _ = self.tx.send(event);
+    }
+
+    pub fn recent_logs(&self, level: Option<&str>, limit: usize) -> Vec<StreamLogEntry> {
+        let cap = limit.clamp(1, MAX_LOG_HISTORY);
+        let Ok(guard) = self.logs.lock() else {
+            return Vec::new();
+        };
+        let level_filter = level.map(str::trim).filter(|s| !s.is_empty());
+        let mut items: Vec<StreamLogEntry> = guard
+            .iter()
+            .rev()
+            .filter(|e| {
+                level_filter.is_none_or(|lvl| e.level.eq_ignore_ascii_case(lvl))
+            })
+            .take(cap)
+            .cloned()
+            .collect();
+        items.reverse();
+        items
     }
 
     pub fn publish_alert(&self, severity: AlertSeverity, title: impl Into<String>, message: impl Into<String>) {

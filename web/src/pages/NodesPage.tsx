@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
 import createGlobe from "cobe";
-import { Globe2, MapPin, Pencil, Plus, Server } from "lucide-react";
+import { Activity, Globe2, MapPin, Pencil, Plus, Radar, Server } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -18,7 +18,7 @@ import {
   Input,
 } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
-import { opsApi, apiFetch, type NodeRecord } from "@/lib/api";
+import { opsApi, apiFetch, type NodeProbeResult, type NodeRecord } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatBytes, formatLabel } from "@/lib/utils";
 
@@ -71,7 +71,47 @@ export function NodesPage() {
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
+  const [probes, setProbes] = useState<Record<string, NodeProbeResult>>({});
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [probingAll, setProbingAll] = useState(false);
   const fa = fleet.fa;
+
+  const probeOne = async (id: string) => {
+    setProbingId(id);
+    try {
+      const res = await opsApi.probeNode(id);
+      setProbes((prev) => ({ ...prev, [id]: res }));
+      if (res.reachable) {
+        toast.success(`${res.name}: ${res.latency_ms ?? 0} ms`);
+      } else {
+        toast.warning(`${res.name}: ${res.error ?? (fa ? "غیرقابل دسترس" : "Unreachable")}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Probe failed");
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const probeAll = async () => {
+    setProbingAll(true);
+    try {
+      const list = await opsApi.probeAllNodes();
+      const map: Record<string, NodeProbeResult> = {};
+      for (const item of list) map[item.id] = item;
+      setProbes(map);
+      const okCount = list.filter((x) => x.reachable).length;
+      toast.success(
+        fa
+          ? `تست تأخیر انجام شد: ${okCount} از ${list.length} نود در دسترس`
+          : `Latency probe complete: ${okCount}/${list.length} reachable`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Probe failed");
+    } finally {
+      setProbingAll(false);
+    }
+  };
   const labels: Record<string, string> = {
     online: "آنلاین",
     offline: "آفلاین",
@@ -196,11 +236,60 @@ export function NodesPage() {
       animate="show"
       className="space-y-5"
     >
-      <motion.div variants={STAGGER_ITEM}>
-        <h1 className="text-xl font-semibold tracking-tight text-[#FDFDFD]">
-          {t("nodes.title")}
-        </h1>
-        <p className="text-xs text-[#6E6E6E]">{t("nodes.subtitle")}</p>
+      <motion.div variants={STAGGER_ITEM} className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-[#FDFDFD]">
+            {t("nodes.title")}
+          </h1>
+          <p className="text-xs text-[#6E6E6E]">{t("nodes.subtitle")}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={probingAll}
+            onClick={() => void probeAll()}
+          >
+            <Radar size={14} className={probingAll ? "animate-spin" : ""} />
+            {fa ? "تست تأخیر همه نودها" : "Probe All Latency"}
+          </Button>
+          {fleet.admin && (
+            <Button size="sm" disabled={open} onClick={() => start(null)}>
+              <Plus size={15} />
+              {fa ? "افزودن نود" : "Add Node"}
+            </Button>
+          )}
+        </div>
+      </motion.div>
+
+      <motion.div variants={STAGGER_ITEM} className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "کل نودها" : "Total Nodes"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums mt-1">{(nodes ?? []).length}</div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "نودهای آنلاین" : "Online Nodes"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums text-[#007BB5] mt-1">
+            {(nodes ?? []).filter((n) => n.status === "online").length}
+          </div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "اتصال‌های فعال" : "Active Sessions"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums mt-1">
+            {(nodes ?? []).reduce((sum, n) => sum + (n.active_connections ?? 0), 0)}
+          </div>
+        </Card>
+        <Card className="p-3.5 bg-[#161616]">
+          <div className="text-[11px] text-[#FDFDFD]/60">{fa ? "ترافیک کل ناوگان" : "Fleet Traffic"}</div>
+          <div className="text-xl font-semibold font-mono tabular-nums mt-1">
+            {formatBytes(
+              (nodes ?? []).reduce(
+                (sum, n) => sum + (n.traffic_up_bytes ?? 0) + (n.traffic_down_bytes ?? 0),
+                0,
+              ),
+            )}
+          </div>
+        </Card>
       </motion.div>
 
       {open && (
@@ -407,6 +496,20 @@ export function NodesPage() {
                         {n.is_local && (
                           <Badge tone="grey">{t("Primary")}</Badge>
                         )}
+                        {probes[n.id] && (
+                          <Badge
+                            tone={probes[n.id].reachable ? "blue" : "orange"}
+                            className="font-mono"
+                            title={probes[n.id].error ?? undefined}
+                          >
+                            <Activity size={11} />
+                            {probes[n.id].reachable
+                              ? `${probes[n.id].latency_ms ?? 0} ms`
+                              : fa
+                                ? "عدم پاسخ"
+                                : "Unreachable"}
+                          </Badge>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs">
                         <span className="font-mono text-[#FDFDFD]/85">
@@ -473,27 +576,39 @@ export function NodesPage() {
                       </div>
                     </div>
                   </div>
-                  {fleet.admin && !n.is_local && (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={open}
-                        onClick={() => start(n)}
-                      >
-                        <Pencil size={14} />
-                        {fa ? "ویرایش" : "Edit"}
-                      </Button>
-                      <ConfirmAction
-                        label={fleet.fa ? "حذف نود" : "Remove node"}
-                        description={n.name + " · " + n.address}
-                        run={async () => {
-                          await opsApi.deleteNode(n.id);
-                          await Promise.all([refetch(), fleet.refresh()]);
-                        }}
-                      />
-                    </div>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={probingId === n.id}
+                      onClick={() => void probeOne(n.id)}
+                      title={fa ? "تست تأخیر" : "Probe Latency"}
+                    >
+                      <Radar size={14} className={probingId === n.id ? "animate-spin" : ""} />
+                      {fa ? "پینگ" : "Ping"}
+                    </Button>
+                    {fleet.admin && !n.is_local && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={open}
+                          onClick={() => start(n)}
+                        >
+                          <Pencil size={14} />
+                          {fa ? "ویرایش" : "Edit"}
+                        </Button>
+                        <ConfirmAction
+                          label={fleet.fa ? "حذف نود" : "Remove node"}
+                          description={n.name + " · " + n.address}
+                          run={async () => {
+                            await opsApi.deleteNode(n.id);
+                            await Promise.all([refetch(), fleet.refresh()]);
+                          }}
+                        />
+                      </>
+                    )}
+                  </div>
                   {n.tags_json !== "[]" && (
                     <p className="w-full text-xs break-words">
                       {JSON.parse(n.tags_json).join(" · ")}

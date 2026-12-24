@@ -230,8 +230,6 @@ async fn tolerates_null_lists_and_40_char_domain_ids()
             |State(mock): State<Arc<Mutex<Mock>>>, method: Method, uri: Uri, body: String| async move {
                 let mut data = mock.lock().await;
                 let result = match (&method, uri.path()) {
-                    (&Method::GET, "/workers/scripts") => Value::Null,
-                    (&Method::GET, "/zone/dns_records") => Value::Null,
                     (&Method::GET, "/workers/domains") => data.domain.clone(),
                     (&Method::PUT, "/workers/domains") => {
                         let mut d: Value = serde_json::from_str(&body).unwrap_or_default();
