@@ -364,16 +364,11 @@ pub fn expand(
     status: &str,
     seen: &mut HashSet<Uuid>,
 ) {
-    if catalog.hosts.is_empty() {
-        return;
-    }
     for ib in visible.split_off(before) {
-        let mut managed = false;
         if supported(&ib) {
             for (index, h) in catalog.hosts.iter().enumerate().filter(|(_, h)| {
                 h.inbound_id == Some(ib.id) && h.legacy_node_id.is_none_or(|id| id == node)
             }) {
-                managed = true;
                 let p = &h.profile;
                 if !p.disabled
                     && (p.statuses.is_empty() || p.statuses.iter().any(|s| s == status))
@@ -382,9 +377,6 @@ pub fn expand(
                     visible.push(apply(&ib, p, sub, status, index));
                 }
             }
-        }
-        if !managed {
-            visible.push(ib);
         }
     }
 }

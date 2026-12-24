@@ -846,8 +846,7 @@ async fn node_edits_and_subscription_hosts() -> Result<(), Box<dyn std::error::E
     )
     .await?;
     let restored = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
-    assert_eq!(restored.as_array().map(Vec::len), Some(1));
-    assert!(!restored.to_string().contains("example.com"));
+    assert_eq!(restored.as_array().map(Vec::len), Some(0));
     Ok(())
 }
 
@@ -1392,6 +1391,27 @@ async fn local_node_assignment_split_ip_hosts_and_sub_branding()
         "cdn.example.com"
     );
 
+    let no_host_ib = call(
+        Method::POST,
+        "inbounds",
+        json!({
+            "tag": "no-host-inbound",
+            "remark": "Hidden Without Host",
+            "protocol": "vless",
+            "listen": "0.0.0.0",
+            "port": 19443,
+            "sniff_enabled": false,
+            "is_enabled": true,
+            "allow_all_users": true,
+            "settings_json": "{}",
+            "tls_json": "{\"security\":\"none\",\"enabled\":false}",
+            "transport_json": "{\"type\":\"tcp\"}"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert!(no_host_ib["id"].is_string());
+
     let catalog2 = call(Method::GET, "hosts", Value::Null, StatusCode::OK).await?;
     call(
         Method::PUT,
@@ -1427,7 +1447,9 @@ async fn local_node_assignment_split_ip_hosts_and_sub_branding()
             .await?
             .to_vec(),
     )?;
+    assert_eq!(raw_body.lines().count(), 1, "{raw_body}");
     assert!(raw_body.trim().ends_with("#ExactLabelOnly"), "{raw_body}");
     assert!(!raw_body.contains("splituser"), "{raw_body}");
+    assert!(!raw_body.contains("Hidden"), "{raw_body}");
     Ok(())
 }

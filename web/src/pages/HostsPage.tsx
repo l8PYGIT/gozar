@@ -1029,8 +1029,8 @@ export function HostsPage() {
       description={
         group.map((h) => h.profile.remark).join(" · ") +
         (fa
-          ? " — حذف آخرین هاست، آدرس پیش‌فرض اینباند را برمی‌گرداند. برای توقف انتشار بدون افشای IP نود، هاست را غیرفعال کنید."
-          : " — Removing the last host restores the default address. Disable to stop publishing without revealing the node IP.")
+          ? " — با حذف آخرین هاست، این اینباند دیگر در خروجی اشتراک کاربران نمایش داده نمی‌شود."
+          : " — Deleting the last host stops this inbound from appearing in user subscriptions.")
       }
       run={() => save(hosts.filter((h) => !group.includes(h)))}
     />

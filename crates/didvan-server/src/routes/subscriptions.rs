@@ -387,14 +387,17 @@ async fn visible_inbounds(
     let mut count = 0;
     for node in nodes.into_iter().filter(|n| assigned.contains(&n.id)) {
         let before = visible.len();
+        let mut node_confirmed = false;
         if node.is_local {
             let local_allowed = |ib: &didvan_shared::InboundRecord| {
                 crate::split_pair::pair(ib)
                     .map_or(!local_excluded.contains(&ib.id), |p| p.upload == node.id)
             };
             if !crate::sync::managed() {
+                node_confirmed = true;
                 visible.extend(all.iter().filter(|ib| local_allowed(ib)).cloned());
             } else if local_live && let Some(lease) = state.applied.get(&node.id) {
+                node_confirmed = true;
                 visible.extend(
                     all.iter()
                         .filter(|ib| local_allowed(ib) && lease.permits(id, ib))
@@ -406,6 +409,7 @@ async fn visible_inbounds(
             let Some(lease) = state.applied.get(&node.id) else {
                 continue;
             };
+            node_confirmed = true;
             for ib in all.iter().filter(|i| {
                 crate::split_pair::pair(i).map_or(ids.contains(&i.id), |p| p.upload == node.id)
                     && lease.permits(id, i)
@@ -420,7 +424,7 @@ async fn visible_inbounds(
             }
         }
         super::hosts::expand(&mut visible, before, node.id, &catalog, sub, status, &mut seen);
-        if visible.len() > before || (node.is_local && !crate::sync::managed()) {
+        if node_confirmed || visible.len() > before {
             count += 1;
         }
     }
@@ -659,11 +663,11 @@ pub async fn public_sub_endpoint(
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
     let status = effective_status(&sub);
     let active_user = matches!(status, "active" | "on_hold");
-    let (mut inbounds, _) = resolve_subscription_inbounds(&state, &sub, status).await?;
+    let (mut inbounds, online_nodes) = resolve_subscription_inbounds(&state, &sub, status).await?;
     if !active_user && inbounds.is_empty() {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    if active_user && inbounds.is_empty() && crate::sync::managed() {
+    if active_user && online_nodes == 0 && inbounds.is_empty() && crate::sync::managed() {
         return Ok((
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "15"), (header::CACHE_CONTROL, "no-store")],
