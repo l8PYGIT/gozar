@@ -82,16 +82,7 @@ pub fn build_single_share_uri(
     let settings: Value = serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
     let tls: Value = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
     let tr: Value = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
-    let display_remark = if ib.remark.trim().is_empty() {
-        ib.tag.trim()
-    } else {
-        ib.remark.trim()
-    };
-    let raw_label = if sub.username.is_empty() || display_remark.contains(&sub.username) {
-        display_remark.to_owned()
-    } else {
-        format!("{display_remark} - {}", sub.username)
-    };
+    let raw_label = display_name(ib).to_owned();
     let encoded_label = url_encode(&raw_label);
 
     let uri = match proto {
@@ -848,9 +839,14 @@ pub fn render_subscription<'a>(
 
                 match proto {
                     "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2" | "tuic" => {
-                        let label = format!("{} · {name}", proxy_names.len()+1);
+                        let mut label = name.to_owned();
+                        let mut suffix = 1;
+                        while proxy_names.contains(&label) {
+                            suffix += 1;
+                            label = format!("{name} · {suffix}");
+                        }
                         let name = label.as_str();
-                        proxy_names.push(name.to_owned());
+                        proxy_names.push(label.clone());
                         let clash_type = if proto == "shadowsocks" { "ss" } else { proto };
                         let _ = writeln!(yaml, "  - name: \"{}\"", escape_toml(name));
                         let _ = writeln!(yaml, "    type: {clash_type}");

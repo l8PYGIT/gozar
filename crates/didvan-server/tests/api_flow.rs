@@ -1391,5 +1391,43 @@ async fn local_node_assignment_split_ip_hosts_and_sub_branding()
         xray_body["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"]["tlsSettings"]["serverName"],
         "cdn.example.com"
     );
+
+    let catalog2 = call(Method::GET, "hosts", Value::Null, StatusCode::OK).await?;
+    call(
+        Method::PUT,
+        "hosts",
+        json!({
+            "version": catalog2["version"],
+            "hosts": [{
+                "id": host_id,
+                "inbound_id": inbound_id,
+                "legacy_node_id": null,
+                "profile": {
+                    "remark": "ExactLabelOnly",
+                    "addresses": ["203.0.113.10"],
+                    "port": 20443
+                }
+            }]
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    let raw_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}?format=raw"))
+                .header(header::HOST, "panel.example")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(raw_resp.status(), StatusCode::OK);
+    let raw_body = String::from_utf8(
+        axum::body::to_bytes(raw_resp.into_body(), usize::MAX)
+            .await?
+            .to_vec(),
+    )?;
+    assert!(raw_body.trim().ends_with("#ExactLabelOnly"), "{raw_body}");
+    assert!(!raw_body.contains("splituser"), "{raw_body}");
     Ok(())
 }
