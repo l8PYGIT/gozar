@@ -898,7 +898,7 @@ export function InboundEditorModal({
     const finalmaskObj = tcpMasks.length > 0 ? { tcp: tcpMasks } : {};
     const flowBytes = Math.max(0, Math.round((Number(totalFlowGb) || 0) * 1024 * 1024 * 1024));
     const tagVal =
-      remark.trim() || `in-${parsedPort}-${effectiveTransport}`;
+      editing?.tag || remark.trim() || `in-${parsedPort}-${effectiveTransport}`;
 
     return {
       tag: tagVal,
@@ -996,6 +996,7 @@ export function InboundEditorModal({
     sockoptDialMode,
     tcpMasks,
     totalFlowGb,
+    editing?.tag,
     remark,
     listen,
     shareStrategy,

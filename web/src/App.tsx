@@ -79,6 +79,11 @@ const ConfigIdePage = lazyWithReload(() =>
 const UsersPage = lazyWithReload(() =>
   import("@/pages/UsersPage").then((m) => ({ default: m.UsersPage })),
 );
+const WorkersPage = lazyWithReload(() =>
+  import("@/pages/WorkersPage").then((m) => ({ default: m.WorkersPage })),
+);
+const CoresPage = lazyWithReload(() => import("@/pages/CoresPage").then((m) => ({ default: m.CoresPage })));
+const HostsPage = lazyWithReload(() => import("@/pages/HostsPage").then((m) => ({ default: m.HostsPage })));
 const NodesPage = lazyWithReload(() =>
   import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })),
 );
@@ -222,6 +227,9 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
     if (pathname === "/subscriptions") return <SubscriptionsPage />;
     if (pathname === "/users") return <UsersPage />;
     if (pathname === "/nodes") return <NodesPage />;
+    if (pathname === "/cores" && authStatus.admin?.role === "super_admin") return <CoresPage />;
+    if (pathname === "/hosts" && authStatus.admin?.role === "super_admin") return <HostsPage />;
+    if (pathname === "/workers" && authStatus.admin?.role === "super_admin") return <WorkersPage />;
     if (pathname === "/operations") return <OperationsPage />;
     if (pathname === "/system") return <SystemPage />;
     if (pathname === "/settings") return <PanelSettingsPage />;
@@ -272,7 +280,7 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
         <Outlet />
       </AppShell>
 
-      <CommandPalette
+      <CommandPalette admin={authStatus.admin}
         open={cmdOpen}
         onOpenChange={setCmdOpen}
         onNavigate={navigateTo}
@@ -298,6 +306,9 @@ const ratesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/traffi
 const subscriptionsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/subscriptions", component: () => null });
 const usersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/users", component: () => null });
 const nodesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/nodes", component: () => null });
+const coresRoute = createRoute({ getParentRoute: () => rootRoute, path: "/cores", component: () => null });
+const hostsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/hosts", component: () => null });
+const workersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/workers", component: () => null });
 const operationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/operations", component: () => null });
 const systemRoute = createRoute({ getParentRoute: () => rootRoute, path: "/system", component: () => null });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: () => null });
@@ -319,6 +330,9 @@ const routeTree = rootRoute.addChildren([
   subscriptionsRoute,
   usersRoute,
   nodesRoute,
+  coresRoute,
+  hostsRoute,
+  workersRoute,
   operationsRoute,
   systemRoute,
   settingsRoute,

@@ -236,11 +236,15 @@ pub async fn delete_subscription(
 
 async fn visible_inbounds(
     state: &AppState,
-    id: Uuid,
+    sub: &didvan_shared::SubscriptionProfile,
 ) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
+    let id = sub.id;
+    let mut seen = std::collections::HashSet::new();
     let mut all = state.db.list_inbounds().await?;
     let assigned = state.db.user_nodes(id).await?;
-    let nodes = state.db.list_nodes().await?;
+    let controls = state.db.controls().await?;
+    let mut nodes = state.db.list_nodes().await?;
+    nodes.retain(|n| !controls.iter().any(|c| c.id == n.id && c.blocked()));
     let local_live =
         didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some();
     all.retain(|ib| {
@@ -258,6 +262,7 @@ async fn visible_inbounds(
                 .is_some_and(|l| l.confirms(ib))
         })
     });
+    let catalog = state.db.host_catalog().await?;
     let mut visible = Vec::new();
     let mut count = 0;
     for node in nodes.into_iter().filter(|n| assigned.contains(&n.id)) {
@@ -265,8 +270,6 @@ async fn visible_inbounds(
         if node.is_local {
             if !crate::sync::managed() {
                 visible.extend(all.iter().cloned());
-                count += 1;
-                continue;
             } else if local_live && let Some(lease) = state.applied.get(&node.id) {
                 visible.extend(all.iter().filter(|ib| lease.permits(id, ib)).cloned());
             }
@@ -287,7 +290,8 @@ async fn visible_inbounds(
                 visible.push(remote);
             }
         }
-        if visible.len() > before {
+        super::hosts::expand(&mut visible, before, node.id, &catalog, sub, &mut seen);
+        if visible.len() > before || (node.is_local && !crate::sync::managed()) {
             count += 1;
         }
     }
@@ -326,7 +330,7 @@ pub async fn subscription_uris(
             "subscription belongs to another owner".into(),
         ));
     }
-    let (inbounds, _) = visible_inbounds(&state, sub.id).await?;
+    let (inbounds, _) = visible_inbounds(&state, &sub).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
@@ -353,7 +357,7 @@ pub async fn public_portal_data(
     {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let (inbounds, online_nodes) = visible_inbounds(&state, sub.id).await?;
+    let (inbounds, online_nodes) = visible_inbounds(&state, &sub).await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host_str = req_host.as_ref().map(|h| h.0.as_str());
     let host = resolve_panel_host(host_str, &headers, &uri);
@@ -362,7 +366,7 @@ pub async fn public_portal_data(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| crate::share_uri::authority_host(&host), crate::share_uri::authority_host);
-    let uris = build_share_uris(&host, None, &sub, &inbounds, &bindings);
+    let uris = if state.db.device_limit(sub.id).await? > 0 { Vec::new() } else { build_share_uris(&host, None, &sub, &inbounds, &bindings) };
     let reset_strategy = state
         .db
         .get_user_by_id(sub.id)
@@ -426,7 +430,7 @@ pub async fn public_sub_endpoint(
     {
         return Err(ApiError::NotFound("subscription not available".into()));
     }
-    let (inbounds, _) = visible_inbounds(&state, sub.id).await?;
+    let (inbounds, _) = visible_inbounds(&state, &sub).await?;
     if inbounds.is_empty() && crate::sync::managed() {
         return Ok((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -439,7 +443,13 @@ pub async fn public_sub_endpoint(
     let host = resolve_panel_host(host_str, &headers, &uri);
 
     let format = subscription_format(&query, &headers);
+    let template = if let Some(key) = format.strip_prefix("profile-") {
+        Some(super::templates::read(&state).await?.into_iter().find(|t|t.id.to_string()==key)
+            .ok_or_else(||ApiError::NotFound("Client template unavailable".into()))?)
+    } else {None};
+    let format = template.as_ref().map_or(format,|t|t.format.as_str());
     let mut inbounds = inbounds;
+    inbounds.retain(|ib| ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib,sub.id,&bindings));
     if matches!(format, "singbox" | "clash") {
         inbounds.retain(|ib| !crate::share_uri::is_split(&ib.transport_json));
         if inbounds.is_empty() {
@@ -456,6 +466,10 @@ pub async fn public_sub_endpoint(
             .any(|ib| crate::share_uri::is_split(&ib.transport_json))
     {
         return Ok((StatusCode::NOT_ACCEPTABLE, "No Split-IP routes").into_response());
+    }
+    if let Some(t)=&template {
+        inbounds.sort_by_key(|ib|ib.sub_sort_order);
+        t.prepare(&mut inbounds,&sub.username);
     }
     let (content_type, body) = if format == "base64" || format == "raw" {
         use base64::Engine;
@@ -490,7 +504,11 @@ pub async fn public_sub_endpoint(
         sub.traffic_used_bytes, sub.traffic_limit_bytes
     );
 
+    super::devices::record(&state, sub.id, &headers, format).await?;
+    let interval=template.as_ref().map_or(12,|t|t.interval);
+    let body=if let Some(t)=template{ t.render(body)? }else{body};
     let mut resp = body.into_response();
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     if let Ok(ct) = HeaderValue::from_str(content_type) {
         resp.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
@@ -498,7 +516,7 @@ pub async fn public_sub_endpoint(
         resp.headers_mut().insert("subscription-userinfo", ui);
     }
     resp.headers_mut()
-        .insert("profile-update-interval", HeaderValue::from_static("12"));
+        .insert("profile-update-interval", HeaderValue::from(u16::from(interval)));
     Ok(resp)
 }
 

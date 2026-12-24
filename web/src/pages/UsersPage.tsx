@@ -1,3 +1,5 @@
+import {ManageClients} from "@/components/management";
+import { ConfirmAction } from "@/components/confirm-action";
 import { ClientTargets, useFleet } from "@/components/fleet";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -269,7 +271,9 @@ export function UsersPage() {
     });
   };
 
+  const directTouched = useRef(false);
   const toggleInboundChoice = (id: string) => {
+    directTouched.current=true;
     setChosenInbounds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -285,6 +289,7 @@ export function UsersPage() {
     setRawCap("");
     setChosenGroupIds(new Set());
     setErrorMsg(null);
+    directTouched.current=false;
     setChosenInbounds(new Set((inbounds ?? []).filter((i) => i.is_enabled && i.allow_all_users).map((i) => i.id)));
     setCreateOpen(true);
   };
@@ -328,7 +333,7 @@ export function UsersPage() {
     try {
       for (const id of chosenNodes) {
         const ids = fleet.row(id)?.inbound_ids;
-        if (fleet.error || !ids || !inbounds?.some(i => i.is_enabled && ids.includes(i.id) && (chosenInbounds.has(i.id) || i.allow_all_users))) {
+        if (fleet.error || !ids || !inbounds?.some(i => i.is_enabled && ids.includes(i.id) && (chosenInbounds.has(i.id) || inboundGroups?.some(g=>chosenGroupIds.has(g.id)&&!g.is_disabled&&g.inbound_ids.includes(i.id)) || (!chosenGroupIds.size&&!chosenInbounds.size&&i.allow_all_users)))) {
           throw new Error(fleet.fa ? "برای هر نود یک اینباند فعال و مجاز انتخاب کنید." : "Choose an enabled allowed inbound for each node.");
         }
       }
@@ -524,6 +529,7 @@ export function UsersPage() {
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#242424] border border-[#007BB5] px-4 py-2.5 text-xs"
           >
             <span className="font-mono text-[#FDFDFD]">{selectedIds.size} {t("users.selected")}</span>
+            {fleet.superAdmin&&<ManageClients ids={Array.from(selectedIds)} fa={fleet.fa}/>}
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="primary" onClick={() => runBulk("enable")}>
                 <CheckCircle2 className="h-3.5 w-3.5" /> {t("users.enable")}
@@ -534,9 +540,7 @@ export function UsersPage() {
               <Button size="sm" variant="secondary" onClick={() => runBulk("reset_traffic")}>
                 <RotateCcw className="h-3.5 w-3.5" /> {t("users.resetTraffic")}
               </Button>
-              <Button size="sm" variant="danger" onClick={() => runBulk("delete")}>
-                <Trash2 className="h-3.5 w-3.5" /> {t("users.delete")}
-              </Button>
+              <ConfirmAction label={t("users.delete")} description={String(selectedIds.size)+(fleet.fa?" کاربر و اشتراک‌های آن‌ها حذف می‌شوند.":" clients and their subscriptions will be deleted.")} run={()=>runBulk("delete")}/>
             </div>
           </motion.div>
         )}
@@ -587,7 +591,7 @@ export function UsersPage() {
                             <span className="font-medium text-sm text-[#FDFDFD] truncate">{u.username}</span>
                             {u.online && (u.active_connections ?? 0) > 0 && (
                               <span className="text-[10px] font-mono text-emerald-400/90 shrink-0">
-                                {u.active_connections}
+                                {u.active_connections} {fleet.fa?"اتصال":"connections"}
                               </span>
                             )}
                           </div>
@@ -723,7 +727,7 @@ export function UsersPage() {
                           <span className="font-medium text-[#FDFDFD]">{u.username}</span>
                           {u.online && (u.active_connections ?? 0) > 0 && (
                             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-400">
-                              {u.active_connections}
+                              {u.active_connections} {fleet.fa?"اتصال":"connections"}
                             </span>
                           )}
                         </div>
@@ -980,11 +984,7 @@ export function UsersPage() {
                                 setEditGroupIds((prev) =>
                                   assigned ? prev.filter((x) => x !== g.id) : [...prev, g.id],
                                 );
-                                if (!assigned) {
-                                  setEditInboundIds((prev) =>
-                                    Array.from(new Set([...prev, ...g.inbound_ids])),
-                                  );
-                                }
+
                               }}
                               className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                                 assigned
@@ -992,12 +992,13 @@ export function UsersPage() {
                                   : "border border-[#007BB5]/50 bg-[#161616] text-[#FDFDFD] hover:bg-[#007BB5]/30"
                               }`}
                             >
-                              {g.name} ({g.inbound_ids.length})
+                              {g.name} ({g.inbound_ids.length}) {g.is_disabled && (fleet.fa?"غیرفعال":"Disabled")}
                             </button>
                           );
                         })}
                       </div>
                     )}
+                    <div className="text-xs">{fleet.fa?"دسترسی مستقیم، مستقل از عضویت گروه":"Direct access, independent of groups"}</div>
                     <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-[#6E6E6E]/25 bg-[#1D1D1D] p-3">
                       {(inbounds ?? []).map((ib) => {
                         const checked = editInboundIds.includes(ib.id);
@@ -1180,12 +1181,12 @@ export function UsersPage() {
                     {(inbounds ?? []).length > 0 && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {directTouched.current=true;
                           setChosenInbounds(
                             chosenInbounds.size === (inbounds ?? []).length
                               ? new Set()
                               : new Set((inbounds ?? []).map((i) => i.id)),
-                          )
+                          )}
                         }
                         className="text-[11px] text-[#007BB5] hover:underline cursor-pointer border-0 bg-transparent"
                       >
@@ -1207,15 +1208,14 @@ export function UsersPage() {
                             key={g.id}
                             type="button"
                             onClick={() => {
+                              if(!directTouched.current) setChosenInbounds(new Set(assigned && chosenGroupIds.size===1 ? (inbounds??[]).filter(i=>i.is_enabled&&i.allow_all_users).map(i=>i.id):[]));
                               setChosenGroupIds((prev) => {
                                 const next = new Set(prev);
                                 if (next.has(g.id)) next.delete(g.id);
                                 else next.add(g.id);
                                 return next;
                               });
-                              if (!assigned) {
-                                setChosenInbounds((prev) => new Set([...prev, ...g.inbound_ids]));
-                              }
+
                             }}
                             className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                               assigned
@@ -1223,12 +1223,13 @@ export function UsersPage() {
                                 : "border border-[#007BB5]/50 bg-[#161616] text-[#FDFDFD] hover:bg-[#007BB5]/30"
                             }`}
                           >
-                            {g.name} ({g.inbound_ids.length})
+                            {g.name} ({g.inbound_ids.length}) {g.is_disabled && (fleet.fa?"غیرفعال":"Disabled")}
                           </button>
                         );
                       })}
                     </div>
                   )}
+                  <div className="text-xs">{fleet.fa?"دسترسی مستقیم، مستقل از عضویت گروه":"Direct access, independent of groups"}</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto rounded-lg bg-[#161616] p-2.5">
                       {(inbounds ?? []).map((ib) => {
                         const checked = chosenInbounds.has(ib.id);

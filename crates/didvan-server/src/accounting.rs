@@ -205,6 +205,11 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
                 }
                 if let Err(err) = crate::sync::drain_revocations(&state).await {
                     tracing::warn!(%err, "revocation pending, will retry");
+                } else {
+                    match db.apply_plans().await {
+                        Ok(count) => sync_inbounds |= count > 0,
+                        Err(err) => tracing::warn!(%err, "queued plan activation failed"),
+                    }
                 }
             }
             if sync_inbounds {

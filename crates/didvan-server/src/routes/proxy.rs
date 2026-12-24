@@ -55,7 +55,7 @@ pub async fn list_inbounds(
     Ok(Json(items))
 }
 
-fn worker_host(host: &str) -> bool {
+pub(super) fn worker_host(host: &str) -> bool {
     let Some((_, suffix)) = host.rsplit_once('.') else {
         return false;
     };
@@ -196,7 +196,7 @@ fn validate_split(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<
     crate::sync::validate_managed(&req.protocol, &req.tls_json)
 }
 
-async fn validate_managed_inbound(
+pub(super) async fn validate_managed_inbound(
     state: &AppState,
     req: &UpsertInboundRequest,
 ) -> Result<(), ApiError> {
@@ -269,13 +269,10 @@ pub async fn create_inbound(
     ensure_inbound_tls_files(&mut req).await?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_inbound(node_id, &req).await?;
+    super::workers::sync_inbound(
+        &state, auth.admin.id, created.id, None, &req, &placement,
+    ).await?;
     drop(placement);
-    auto_sync_zurvan(
-        &state,
-        Some(auth.admin.id),
-        &format!("Inbound created: {}", created.tag),
-    )
-    .await?;
     state.events.publish_alert(
         AlertSeverity::Info,
         "Inbound Created",
@@ -292,6 +289,15 @@ pub async fn update_inbound(
 ) -> Result<StatusCode, ApiError> {
     let placement = state.config_lock.lock().await;
     authorize_placement(&state, &auth, Some(id), &req.transport_json).await?;
+    let current = state.db.get_inbound(id).await?
+        .ok_or_else(|| ApiError::NotFound("inbound not found".into()))?;
+    if current.is_enabled && req.is_enabled && current.port == req.port && req.tag != current.tag {
+        if req.tag == req.remark {
+            req.tag.clone_from(&current.tag);
+        } else {
+            return Err(ApiError::Conflict("Keep the active inbound tag and edit its remark instead".into()));
+        }
+    }
     validate_managed_inbound(&state, &req).await?;
     if req.is_enabled && state.db.has_port_conflict(req.port, Some(id)).await? {
         return Err(ApiError::Conflict(format!(
@@ -304,13 +310,10 @@ pub async fn update_inbound(
     if !updated {
         return Err(ApiError::NotFound("inbound not found".to_owned()));
     }
+    super::workers::sync_inbound(
+        &state, auth.admin.id, id, Some(&current), &req, &placement,
+    ).await?;
     drop(placement);
-    auto_sync_zurvan(
-        &state,
-        Some(auth.admin.id),
-        &format!("Inbound updated: {}", req.tag),
-    )
-    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

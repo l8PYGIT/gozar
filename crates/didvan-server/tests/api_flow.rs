@@ -725,3 +725,195 @@ async fn public_sub_browser_and_client_negotiation_with_custom_panel_path() {
     assert_eq!(portal.online_nodes, 1);
     assert!(portal.sub_url.ends_with("/sub/tok_browser_test_123"));
 }
+
+async fn admin_session(app: &axum::Router) -> Result<(String, LoginResponse), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let setup = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/auth/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"username":"tester","password":"SuperSecretPassword123!"}).to_string(),
+                ))?,
+        )
+        .await?;
+    let cookie = setup.headers()[header::SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let login: LoginResponse =
+        serde_json::from_slice(&axum::body::to_bytes(setup.into_body(), usize::MAX).await?)?;
+    Ok((cookie, login))
+}
+
+#[tokio::test]
+async fn node_edits_and_subscription_hosts() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let app = test_app().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let call = async |method: Method,
+                      path: &str,
+                      data: Value,
+                      status: StatusCode|
+           -> Result<Value, Box<dyn std::error::Error>> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/api/v1/{path}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &login.csrf_token)
+                    .body(Body::from(data.to_string()))?,
+            )
+            .await?;
+        let actual = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(actual, status, "{body:?}");
+        Ok(if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body)?
+        })
+    };
+    let mut payload = json!({"name":"edge","address":"192.0.2.1","api_port":9090,"tags":[],"country_code":"DE","lat":50.0,"lon":8.0});
+    let edge = call(Method::POST, "nodes", payload.clone(), StatusCode::CREATED).await?;
+    let path = format!("nodes/{}", edge["id"].as_str().ok_or("missing id")?);
+    payload["api_port"] = json!(0);
+    call(Method::PUT, &path, payload.clone(), StatusCode::BAD_REQUEST).await?;
+    payload["api_port"] = json!(9091);
+    payload["name"] = json!("renamed");
+    call(Method::PUT, &path, payload.clone(), StatusCode::NO_CONTENT).await?;
+    let nodes = call(Method::GET, "nodes", Value::Null, StatusCode::OK).await?;
+    assert_eq!(nodes[1]["id"], edge["id"]);
+    assert_eq!(nodes[1]["name"], "renamed");
+    assert_eq!(nodes[1]["api_port"], 9091);
+    let local = nodes[0]["id"].as_str().ok_or("missing local")?;
+    payload["name"] = json!("forbidden");
+    call(
+        Method::PUT,
+        &format!("nodes/{local}"),
+        payload,
+        StatusCode::CONFLICT,
+    )
+    .await?;
+    let ib=call(Method::POST,"inbounds",json!({"tag":"test","protocol":"vless","listen":"0.0.0.0","port":443,"settings_json":"{}","tls_json":"{}","transport_json":"{}","sniff_enabled":false,"allow_all_users":true,"is_enabled":true}),StatusCode::CREATED).await?;
+    let inbound_path = format!("inbounds/{}", ib["id"].as_str().ok_or("missing id")?);
+    let mut renamed = ib.clone();
+    renamed["tag"] = json!("public-name");
+    renamed["remark"] = json!("public-name");
+    call(Method::PUT, &inbound_path, renamed.clone(), StatusCode::NO_CONTENT).await?;
+    renamed["tag"] = json!("new-listener");
+    call(Method::PUT, &inbound_path, renamed, StatusCode::CONFLICT).await?;
+    let saved = call(Method::GET, "inbounds", Value::Null, StatusCode::OK).await?;
+    assert_eq!(saved[0]["tag"], "test");
+    assert_eq!(saved[0]["remark"], "public-name");
+    let route = format!(
+        "hosts/{local}/{}",
+        ib["id"].as_str().ok_or("missing inbound")?
+    );
+    let sub = call(
+        Method::POST,
+        "subscriptions",
+        json!({"username":"alice","traffic_limit_gb":50,"expire_days":30,"ip_limit":2}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let links = format!(
+        "subscriptions/{}/uris",
+        sub["sub_token"].as_str().ok_or("missing token")?
+    );
+    let hosts = json!([{"label":"First","address":"a.example.com","port":8443},{"label":"Second","address":"b.example.com","port":null}]);
+    let body = json!({"hosts":hosts,"previous":[]});
+    call(Method::PUT, &route, body.clone(), StatusCode::NO_CONTENT).await?;
+    call(Method::PUT, &route, body, StatusCode::CONFLICT).await?;
+    let uris = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
+    assert!(uris[0]["uri"].to_string().contains("a.example.com:8443"));
+    assert!(uris[1]["uri"].to_string().contains("b.example.com:443"));
+    call(
+        Method::PUT,
+        &route,
+        json!({"previous":hosts,"hosts":[]}),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let restored = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
+    assert_eq!(restored.as_array().map(Vec::len), Some(1));
+    assert!(!restored.to_string().contains("example.com"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_publication_and_concurrency() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let app = test_app().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let call = async |method: Method,
+                      path: &str,
+                      data: Value,
+                      status: StatusCode|
+           -> Result<Value, Box<dyn std::error::Error>> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/api/v1/{path}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &login.csrf_token)
+                    .body(Body::from(data.to_string()))?,
+            )
+            .await?;
+        let actual = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(actual, status, "{body:?}");
+        Ok(if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body)?
+        })
+    };
+    let ib=call(Method::POST,"inbounds",json!({"tag":"test","protocol":"vless","listen":"0.0.0.0","port":443,"settings_json":"{}","tls_json":"{}","transport_json":"{\"type\":\"ws\"}","sniff_enabled":false,"allow_all_users":true,"is_enabled":true}),StatusCode::CREATED).await?;
+    let sub = call(
+        Method::POST,
+        "subscriptions",
+        json!({"username":"alice","traffic_limit_gb":50,"expire_days":30,"ip_limit":2}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let links = format!(
+        "subscriptions/{}/uris",
+        sub["sub_token"].as_str().ok_or("missing token")?
+    );
+    let mut data = json!({"version":0,"hosts":[{"id":uuid::Uuid::new_v4(),"inbound_id":ib["id"],"profile":{"remark":"A","addresses":["a.example","b.example"],"port":8443,"path":"/test","security":"tls","sni":["one.example"]}},{"id":uuid::Uuid::new_v4(),"inbound_id":ib["id"],"profile":{"remark":"B","addresses":["c.example"],"statuses":["on_hold"]}}]});
+    let mut next = call(Method::PUT, "hosts", data.clone(), StatusCode::OK).await?;
+    call(Method::PUT, "hosts", data.clone(), StatusCode::CONFLICT).await?;
+    let uris = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
+    assert_eq!(uris.as_array().map(Vec::len), Some(1));
+    let uri = uris[0]["uri"].as_str().ok_or("missing uri")?;
+    assert!(uri.contains("a.example:8443") || uri.contains("b.example:8443"));
+    assert!(uri.contains("sni=one.example") && uri.contains("path=%2Ftest"));
+    let template=uuid::Uuid::new_v4();
+    call(Method::PUT,"client-templates",json!([{"id":template,"name":"Mobile","format":"singbox","label":"{INDEX} {NAME} {USERNAME}","port":8080,"interval":6,"shuffle":false}]),StatusCode::OK).await?;
+    let token=sub["sub_token"].as_str().ok_or("missing token")?;
+    let response=app.clone().oneshot(Request::builder().uri(format!("/sub/{token}?format=profile-{template}")).header(header::HOST,"panel.example").body(Body::empty())?).await?;
+    assert_eq!(response.status(),StatusCode::OK);
+    assert_eq!(response.headers()["profile-update-interval"],"6");
+    let config:Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),usize::MAX).await?)?;
+    assert_eq!(config["inbounds"][0]["listen_port"],8080);
+    assert_eq!(config["outbounds"][0]["tag"],"1 A alice");
+    next["hosts"][0]["profile"]["disabled"] = json!(true);
+    data = call(Method::PUT, "hosts", next, StatusCode::OK).await?;
+    assert_eq!(
+        call(Method::GET, &links, Value::Null, StatusCode::OK).await?,
+        json!([])
+    );
+    data["hosts"][0]["profile"]["addresses"] = json!(["bad/path"]);
+    call(Method::PUT, "hosts", data, StatusCode::BAD_REQUEST).await?;
+    Ok(())
+}

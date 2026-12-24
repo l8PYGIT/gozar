@@ -243,7 +243,7 @@ async fn bind_user(
             .map_err(didvan_db::DbError::from)?;
         state
             .db
-            .replace_user_inbounds(created.id, &effective, &enc)
+            .replace_user_inbounds(created.id, &effective, &enc, &req.inbound_ids)
             .await?;
     }
     Ok(())
@@ -714,6 +714,38 @@ pub async fn create_node(
     Json(mut req): Json<CreateNodeRequest>,
 ) -> Result<(StatusCode, Json<NodeRecord>), ApiError> {
     auth.require_role(AdminRole::Admin)?;
+    prepare_node(&mut req).await?;
+    let created = state.db.create_node(&req).await?;
+    state.events.publish_alert(
+        AlertSeverity::Info,
+        "Node Registered",
+        format!("Edge node '{}' ({}) added to fleet", created.name, created.address),
+    );
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+pub async fn update_node(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(mut req): Json<CreateNodeRequest>,
+) -> Result<StatusCode, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
+    prepare_node(&mut req).await?;
+    let _lock = state.config_lock.lock().await;
+    if !state.db.update_remote_node(id, &req).await? {
+        return Err(ApiError::Conflict("Name in use or remote node unavailable".into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn prepare_node(req: &mut CreateNodeRequest) -> Result<(), ApiError> {
+    if req.api_port == 0 || !super::hosts::valid_address(req.address.trim())
+        || req.lat.is_some_and(|v| !(-90.0..=90.0).contains(&v))
+        || req.lon.is_some_and(|v| !(-180.0..=180.0).contains(&v))
+    {
+        return Err(ApiError::BadRequest("Invalid node address, port or coordinates".into()));
+    }
     if req.name.trim().is_empty() || req.address.trim().is_empty() {
         return Err(ApiError::BadRequest("node name and address are required".to_owned()));
     }
@@ -743,13 +775,7 @@ pub async fn create_node(
             *cc = normalized;
         }
     }
-    let created = state.db.create_node(&req).await?;
-    state.events.publish_alert(
-        AlertSeverity::Info,
-        "Node Registered",
-        format!("Edge node '{}' ({}) added to fleet", created.name, created.address),
-    );
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok(())
 }
 
 pub async fn delete_node(
@@ -872,6 +898,7 @@ pub async fn edit_assignments(
     let mut seen = std::collections::HashSet::new();
     let mut edits = Vec::new();
     for change in changes {
+        super::cores::check_manual(&state, change.node_id).await?;
         if !seen.insert((change.node_id, change.inbound_id))
             || !nodes.iter().any(|n| !n.is_local && n.id == change.node_id)
             || !inbounds.iter().any(|ib| {
@@ -917,6 +944,7 @@ pub async fn set_edge_inbounds(
             "managed edge requires VLESS inbounds".into(),
         ));
     }
+    super::cores::check_manual(&state, id).await?;
     state.db.set_edge_inbounds(id, &ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -953,6 +981,9 @@ pub async fn agent_heartbeat(
         return Err(ApiError::Conflict("policy confirmation superseded".into()));
     }
     state.applied.insert(node.id, lease);
+    if let Err(err) = state.db.sample_node(node.id, req.agent_version.as_deref(), req.core_version.as_deref()).await {
+        tracing::warn!(%err, "node sampling failed");
+    }
     state.update_node_online_users(&req.node_name, req.online_users);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1236,7 +1267,7 @@ async fn update_bindings(
         }
         state
             .db
-            .replace_user_inbounds(updated.id, &effective, &cred_enc)
+            .replace_user_inbounds(updated.id, &effective, &cred_enc, inbound_ids)
             .await?;
     } else if req.group_ids.is_some() {
         let cred_enc = state
@@ -1392,7 +1423,14 @@ pub async fn update_user(
     Ok(Json(updated))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BindingFilter {
+    #[serde(default)]
+    direct: bool,
+}
+
 pub async fn user_inbound_bindings(
+    Query(filter): Query<BindingFilter>,
     State(state): State<AppState>,
     auth: AuthContext,
     Path(id): Path<Uuid>,
@@ -1403,7 +1441,11 @@ pub async fn user_inbound_bindings(
     {
         return Err(ApiError::Forbidden("user belongs to another owner".into()));
     }
-    let ids = state.db.list_user_inbound_ids(id).await?;
+    let ids = if filter.direct {
+        state.db.list_direct_inbound_ids(id).await?
+    } else {
+        state.db.list_user_inbound_ids(id).await?
+    };
     Ok(Json(ids))
 }
 

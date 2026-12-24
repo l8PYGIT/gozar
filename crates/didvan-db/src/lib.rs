@@ -1,3 +1,9 @@
+pub mod management;
+pub mod cores;
+pub mod activity;
+pub mod controls;
+pub mod hosts;
+pub mod workers;
 pub mod rating;
 pub mod fleet;
 pub mod ops;

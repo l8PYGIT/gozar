@@ -175,6 +175,23 @@ impl FromRequestParts<AppState> for AuthContext {
             ));
         }
         let is_mutating = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        if ctx.edge.is_none() && ctx.admin.role != AdminRole::SuperAdmin {
+            let resource = route.split('/').next().unwrap_or_default();
+            let section = match resource {
+                "auth" => None,
+                "users" | "subscriptions" | "presets" => Some("clients"),
+                "nodes" | "inbounds" | "inbound-groups" | "cores" | "hosts" | "workers" => Some("fleet"),
+                "zurvan" | "config" | "dns" | "rule-sets" | "outbounds" | "routing-rules" | "certificates" => Some("core"),
+                "traffic" | "diagnostics" | "audit-logs" => Some("monitoring"),
+                _ => Some("system"),
+            };
+            if let Some(section) = section
+                && let Some(level) = state.db.permission(ctx.admin.id, section).await?
+                && level != "write" && (is_mutating || level != "read")
+            {
+                return Err(ApiError::Forbidden("Restricted by operator profile".into()));
+            }
+        }
         if is_mutating && ctx.scope.as_deref() == Some("read_only") && ctx.edge.is_none() {
             return Err(ApiError::Forbidden("read-only credential".into()));
         }

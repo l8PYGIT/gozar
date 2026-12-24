@@ -1,9 +1,16 @@
+mod templates;
+mod management;
+mod cores;
+mod devices;
+mod controls;
+mod hosts;
 pub mod auth;
 pub mod ops;
 pub mod proxy;
 pub mod subscriptions;
 pub mod system;
 pub mod zurvan;
+mod workers;
 
 use axum::Router;
 use axum::routing::{delete, get, post, put};
@@ -41,6 +48,10 @@ pub fn api_router() -> Router<AppState> {
             "/auth/passkeys/login/finish",
             post(auth::passkey_login_finish),
         )
+        .route("/client-templates",get(templates::list).put(templates::save))
+        .route("/access-profiles",get(management::profiles).put(management::save))
+        .route("/access-profiles/{id}",delete(management::remove))
+        .route("/next-plans",get(management::plans).put(management::assign))
         .route("/admins", get(auth::list_admins).post(auth::create_admin))
         .route("/admins/{id}", delete(auth::delete_admin))
         .route("/audit-logs", get(auth::list_audit_logs))
@@ -117,6 +128,7 @@ pub fn api_router() -> Router<AppState> {
             get(subscriptions::list_subscriptions).post(subscriptions::create_subscription),
         )
         .route("/subscriptions/{id}", delete(subscriptions::delete_subscription))
+        .route("/subscriptions/{id}/activity", get(devices::activity).put(devices::update))
         .route(
             "/subscriptions/{token}/uris",
             get(subscriptions::subscription_uris),
@@ -148,12 +160,21 @@ pub fn api_router() -> Router<AppState> {
             post(ops::test_notification_channel),
         )
         .route("/traffic-rates", get(ops::traffic_rates).put(ops::set_rate))
+        .route("/workers", get(workers::list).post(workers::create))
+        .route("/workers/connection", put(workers::connect))
+        .route("/workers/{id}", post(workers::manage).delete(workers::remove))
+        .route("/hosts", get(hosts::list).put(hosts::save))
+        .route("/hosts/{node}/{inbound}", put(hosts::replace))
+        .route("/cores", get(cores::list).put(cores::save))
+        .route("/cores/{id}", delete(cores::remove))
         .route("/nodes", get(ops::list_nodes).post(ops::create_node))
+        .route("/nodes/controls", get(controls::list).put(controls::edit))
+        .route("/nodes/{id}/activity", get(controls::detail))
         .route(
             "/nodes/assignments",
             get(ops::node_assignments).patch(ops::edit_assignments),
         )
-        .route("/nodes/{id}", delete(ops::delete_node))
+        .route("/nodes/{id}", delete(ops::delete_node).put(ops::update_node))
         .route("/nodes/{id}/inbounds", put(ops::set_edge_inbounds))
         .route("/agent/heartbeat", post(ops::agent_heartbeat))
         .route("/agent/traffic/snapshot", post(ops::agent_traffic_report))

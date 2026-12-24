@@ -19,6 +19,9 @@ services:
       GOZAR_EDGE_LEASE_SECONDS: "${GOZAR_EDGE_LEASE_SECONDS:-60}"
       GOZAR_FAILOVER_PROBE_URL: "${GOZAR_FAILOVER_PROBE_URL:-https://www.gstatic.com/generate_204}"
       GOZAR_EXTERNAL_CORE: "1"
+      THEHOLE_WORKER_TOKEN: "${THEHOLE_WORKER_TOKEN:-}"
+      GOZAR_WORKER_ORIGIN: "${GOZAR_WORKER_ORIGIN:-}"
+      GOZAR_WORKER_CERT_DIR: "${GOZAR_WORKER_CERT_DIR:-}"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/health"]
       interval: 15s

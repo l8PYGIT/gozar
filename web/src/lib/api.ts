@@ -163,6 +163,17 @@ export function stripBasePath(pathname: string): string {
   return pathname || "/";
 }
 
+async function responseError(resp: Response): Promise<string> {
+  const fallback = `HTTP ${resp.status}`;
+  const text = (await resp.text()).trim();
+  try {
+    const message = JSON.parse(text)?.message;
+    return typeof message === "string" && message.trim() ? message : fallback;
+  } catch {
+    return text && text.length <= 512 && !text.includes("<") && text !== "svg" ? text : fallback;
+  }
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has("content-type") && init.body) {
@@ -179,15 +190,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   });
 
   if (!resp.ok) {
-    let message = `HTTP ${resp.status}`;
-    try {
-      const err = (await resp.json()) as { message?: string };
-      if (err.message) message = err.message;
-    } catch {
-      const txt = await resp.text();
-      if (txt) message = txt;
-    }
-    throw new Error(message);
+    throw new Error(await responseError(resp));
   }
 
   if (resp.status === 204) {
@@ -347,6 +350,7 @@ export interface InboundRecord {
 }
 
 export interface InboundGroupRecord {
+  is_disabled: boolean;
   id: string;
   name: string;
   description: string;
@@ -359,6 +363,7 @@ export interface InboundGroupRecord {
 }
 
 export interface UpsertInboundGroupRequest {
+  is_disabled?: boolean;
   name: string;
   description: string;
   inbound_ids: string[];
@@ -604,15 +609,7 @@ export const proxyApi = {
       credentials: "omit",
     });
     if (!resp.ok) {
-      let message = `HTTP ${resp.status}`;
-      try {
-        const err = (await resp.json()) as { message?: string };
-        if (err.message) message = err.message;
-      } catch {
-        const txt = await resp.text();
-        if (txt) message = txt;
-      }
-      throw new Error(message);
+      throw new Error(await responseError(resp));
     }
     return (await resp.json()) as PublicSubPortalData;
   },
@@ -783,7 +780,7 @@ export const opsApi = {
       rotate_token?: boolean;
     },
   ) => apiFetch<UserRecord>(`/users/${id}`, { method: "PUT", body: JSON.stringify(req) }),
-  userBindings: (id: string) => apiFetch<string[]>(`/users/${id}/bindings`),
+  userBindings: (id: string) => apiFetch<string[]>(`/users/${id}/bindings?direct=true`),
   bulkUserAction: (ids: string[], action: string) =>
     apiFetch<void>("/users/bulk", { method: "POST", body: JSON.stringify({ ids, action }) }),
   trafficRollups: (entityType = "user", resolution = "hourly", limit = 24) =>

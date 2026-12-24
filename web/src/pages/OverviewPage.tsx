@@ -6,7 +6,7 @@ import type { useCoreActions } from "@/components/core-actions";
 import { Sparkline } from "@/components/sparkline";
 import { TrafficRollupChart } from "@/components/traffic-rollup-chart";
 import { Badge, Button, Card, InlineAlert } from "@/components/ui/primitives";
-import { opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
+import {api,getBasePath,proxyApi, opsApi, type HostMetricsSnapshot, type ZurvanMetricsSnapshot } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatRate, formatUptime } from "@/lib/utils";
@@ -22,7 +22,13 @@ export function OverviewPage({
   hostHistory: HostMetricsSnapshot[];
   zurvanMetrics: ZurvanMetricsSnapshot | null;
 }) {
-  const { t } = useI18n();
+  const { t,locale } = useI18n();
+  const fa=locale==="fa";
+  const auth=useQuery({queryKey:["auth-status"],queryFn:api.authStatus});
+  const admin=["admin","super_admin"].includes(auth.data?.admin?.role??"");
+  const nodes=useQuery({queryKey:["nodes"],queryFn:opsApi.listNodes,enabled:admin,refetchInterval:admin?15000:false});
+  const inputs=useQuery({queryKey:["inbounds"],queryFn:proxyApi.listInbounds,enabled:admin});
+  const groups=useQuery({queryKey:["inbound-groups"],queryFn:proxyApi.listInboundGroups,enabled:admin});
   const { status } = core;
   const { data: trafficSummary } = useQuery({
     queryKey: ["traffic-summary"],
@@ -35,6 +41,12 @@ export function OverviewPage({
     refetchInterval: 30000,
   });
 
+  const metrics=[
+    {label:fa?"نودهای آنلاین":"Online Nodes",href:"nodes",count:nodes.data?.filter(n=>n.status==="online").length,total:nodes.data?.length,icon:Network},
+    {label:fa?"اینباندهای فعال":"Enabled Inbounds",href:"inbounds",count:inputs.data?.filter(i=>i.is_enabled).length,total:inputs.data?.length,icon:ArrowDownUp},
+    {label:fa?"گروه‌های فعال":"Enabled Groups",href:"groups",count:groups.data?.filter(g=>!g.is_disabled).length,total:groups.data?.length,icon:Activity},
+    {label:fa?"کاربران آنلاین":"Online Clients",href:"users",count:trafficSummary?.online_users,total:undefined,icon:Cpu}
+  ];
   const rollupPoints = rollups ?? [];
   const rollupDownTotal = rollupPoints.reduce((acc, p) => acc + p.bytes_down, 0);
   const rollupUpTotal = rollupPoints.reduce((acc, p) => acc + p.bytes_up, 0);
@@ -100,6 +112,12 @@ export function OverviewPage({
         </div>
       </motion.div>
 
+      {admin&&<motion.div variants={STAGGER_ITEM} className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        {metrics.map(m=><a href={getBasePath()+"/"+m.href} key={m.href}><Card className="p-4 hover-lift space-y-3">
+          <div className="flex items-center justify-between gap-1 text-xs"><span>{m.label}</span><m.icon size={17} className="text-[#007BB5]"/></div>
+          <div dir="ltr" className="font-mono text-2xl tabular-nums">{m.count??"—"}{m.total!==undefined&&<span className="text-sm text-[#FDFDFD]/60"> / {m.total}</span>}</div>
+        </Card></a>)}
+      </motion.div>}
       <InlineAlert message={status?.last_error ?? null} />
 
       <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">

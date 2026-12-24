@@ -123,6 +123,9 @@ pub async fn policy(
 ) -> Result<(didvan_shared::AgentSyncResponse, crate::state::Lease), ApiError> {
     let local = state.db.ensure_local_node().await?;
     let mut inbounds = node_inbounds(state, node, local).await?;
+    if node != local && state.db.controls().await?.iter().any(|c| c.id == node && c.blocked()) {
+        inbounds.clear();
+    }
     let logical = inbounds.clone();
     for ib in inbounds.iter_mut().filter(|ib| ib.is_enabled) {
         crate::split_pair::materialize(state, ib, node)?;
@@ -326,7 +329,16 @@ pub async fn auto_sync_zurvan(
     author_admin_id: Option<Uuid>,
     summary: &str,
 ) -> Result<(), ApiError> {
-    let _lock = state.config_lock.lock().await;
+    let lock = state.config_lock.lock().await;
+    sync_locked(state, author_admin_id, summary, &lock).await
+}
+
+pub(crate) async fn sync_locked(
+    state: &AppState,
+    author_admin_id: Option<Uuid>,
+    summary: &str,
+    _lock: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(), ApiError> {
     state.db.set_setting("managed_config", "true").await?;
     let config_toml = synthesize_current_config(state).await?;
     let generation = reload(state, &config_toml).await?;

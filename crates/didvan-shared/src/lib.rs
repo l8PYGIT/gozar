@@ -934,6 +934,10 @@ pub struct CreateNodeRequest {
 #[ts(export)]
 pub struct AgentHeartbeatRequest {
     #[serde(default)]
+    pub agent_version: Option<String>,
+    #[serde(default)]
+    pub core_version: Option<String>,
+    #[serde(default)]
     pub applied_lease: Option<Uuid>,
     pub node_name: String,
     pub active_connections: usize,
@@ -1208,6 +1212,8 @@ pub struct RestoreBackupResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct InboundGroupRecord {
+    #[serde(default)]
+    pub is_disabled: bool,
     pub id: Uuid,
     pub name: String,
     pub description: String,
@@ -1225,6 +1231,7 @@ pub struct InboundGroupRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UpsertInboundGroupRequest {
+    pub is_disabled: Option<bool>,
     pub name: String,
     #[serde(default)]
     pub description: String,

@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button, InlineAlert } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
-import { api, apiFetch, opsApi, proxyApi, type NodeRecord } from "@/lib/api";
+import {coresQuery} from "@/lib/cores";
+import { getBasePath,api, apiFetch, opsApi, proxyApi, type NodeRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 interface Placement {
@@ -60,6 +61,7 @@ export function useFleet(active = true) {
   return {
     fa,
     admin,
+    superAdmin: role === "super_admin",
     items,
     remote,
     row,
@@ -166,13 +168,15 @@ export function NodeAssignments({
   const [changes, set] = useState<Overrides>({});
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const [open, setOpen] = useState(!node.is_local);
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inbound = useQuery({
     queryKey: ["inbounds"],
     queryFn: proxyApi.listInbounds,
     enabled: fleet.admin,
   });
+  const cores=useQuery({...coresQuery,enabled:fleet.superAdmin});
+  const owner=cores.data?.find(c=>c.node_ids.includes(node.id));
   const data = fleet.row(node.id);
   if (!fleet.admin) return null;
   if (fleet.error || inbound.error)
@@ -247,6 +251,7 @@ export function NodeAssignments({
                 ? "نود راه دور فقط VLESS می‌پذیرد. تأیید پس از همگام‌سازی Agent نمایش داده می‌شود."
                 : "Remote nodes support VLESS only. Confirmation follows agent sync."}
           </p>
+          {owner&&<a className="block underline" href={getBasePath()+"/cores"}>{fa?"ویرایش پروفایل":"Edit Profile"} · {owner.name}</a>}
           {!node.is_local && !fleet.writable && (
             <p>
               {fa
@@ -274,6 +279,7 @@ export function NodeAssignments({
                 checked={changes[i.id] ?? data.inbound_ids.includes(i.id)}
                 disabled={
                   busy ||
+                  !!owner ||
                   !!pairLabel(i.transport_json, node.id, fa) ||
                   node.is_local ||
                   !fleet.writable ||

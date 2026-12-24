@@ -68,6 +68,10 @@ pub fn resolve_share_host<'a>(
     })
 }
 
+fn display_name(ib: &InboundRecord) -> &str {
+    if ib.remark.trim().is_empty() { ib.tag.trim() } else { ib.remark.trim() }
+}
+
 pub fn build_single_share_uri(
     host: &str,
     sub: &SubscriptionProfile,
@@ -83,7 +87,7 @@ pub fn build_single_share_uri(
     } else {
         ib.remark.trim()
     };
-    let raw_label = if sub.username.is_empty() {
+    let raw_label = if sub.username.is_empty() || display_remark.contains(&sub.username) {
         display_remark.to_owned()
     } else {
         format!("{display_remark} - {}", sub.username)
@@ -138,7 +142,7 @@ pub fn build_single_share_uri(
     };
 
     ShareUriItem {
-        tag: ib.tag.clone(),
+        tag: display_name(ib).to_owned(),
         protocol: ib.protocol.clone(),
         uri,
     }
@@ -393,7 +397,8 @@ fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
 fn split_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile) -> Value {
     let tls = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
     let tr = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
-    serde_json::json!({"remarks":ib.tag,
+    let label = if ib.remark.trim().is_empty() { &ib.tag } else { &ib.remark };
+    serde_json::json!({"remarks":label,
         "inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks","settings":{"auth":"noauth"}}],
         "outbounds":[{"tag":"proxy","protocol":"vless","settings":{"address":host,"port":ib.port,"id":sub.id,"encryption":"none"},
         "streamSettings":split_stream(host,ib.port,&tls,&tr)}]})
@@ -963,7 +968,13 @@ pub fn render_subscription<'a>(
                 }));
             for (panel, node, prefix) in destinations {
                 for ib in &active_inbounds {
-                    let tag = format!("{prefix}{}", ib.tag);
+                    let base = format!("{prefix}{}", display_name(ib));
+                    let mut tag = base.clone();
+                    let mut suffix = 1;
+                    while matches!(tag.as_str(),"auto"|"direct"|"proxy"|"mixed-in") || tags.contains(&tag) {
+                        suffix+=1;
+                        tag=format!("{base} · {suffix}");
+                    }
                     let proto = normalize_zurvan_protocol(&ib.protocol);
                     let host = resolve_share_host(ib, panel, node);
                     let settings: Value =
@@ -1115,9 +1126,16 @@ pub fn render_subscription<'a>(
                 let sni = first_sni(&tls, host);
                 let fp = json_str(&tls, "fingerprint").unwrap_or("chrome");
 
-                tags.push(format!("\"{}\"", escape_toml(&ib.tag)));
+                let base=escape_toml(display_name(ib));
+                let mut label=base.clone();
+                let mut suffix=1;
+                while matches!(label.as_str(),"auto"|"direct"|"proxy"|"mixed-in") || tags.contains(&format!("\"{label}\"")) {
+                    suffix+=1;
+                    label=format!("{base} · {suffix}");
+                }
+                tags.push(format!("\"{label}\""));
                 let _ = writeln!(toml, "\n[[outbounds]]");
-                let _ = writeln!(toml, "tag = \"{}\"", escape_toml(&ib.tag));
+                let _ = writeln!(toml, "tag = \"{label}\"");
                 let _ = writeln!(toml, "type = \"{proto}\"");
                 if proto == "dns-tunnel" {
                     let lower_p = ib.protocol.trim().to_ascii_lowercase();
@@ -1377,6 +1395,16 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[test]
+    fn split_profile_uses_display_name_without_changing_listener_identity() {
+        let sub = sample_sub();
+        let mut ib = base_inbound("vless", 18443);
+        ib.transport_json = r#"{"type":"xhttp","download_settings":{"server":"192.0.2.2"}}"#.into();
+        assert_eq!(split_profile("192.0.2.1", &ib, &sub)["remarks"], ib.remark);
+        ib.remark.clear();
+        assert_eq!(split_profile("192.0.2.1", &ib, &sub)["remarks"], ib.tag);
     }
 
     #[test]

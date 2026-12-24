@@ -1,3 +1,4 @@
+import {OperatorAccess} from "@/components/management";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
@@ -268,6 +269,7 @@ export function SecurityPage({
 
       <motion.div variants={STAGGER_ITEM}>
         <Card className="p-5 space-y-3">
+          {currentAdmin.role==="super_admin"&&<OperatorAccess admins={admins??[]}/>}
           <div className="text-sm font-medium">{t("Operator Accounts")}</div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-start">

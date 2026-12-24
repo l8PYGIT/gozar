@@ -91,6 +91,7 @@ pub async fn create_backup(
     let rules = state.db.list_routing_rules().await?;
     let users = state.db.list_users().await?;
     let nodes = state.db.list_nodes().await?;
+    let hosts = state.db.host_catalog().await?;
     let presets = state.db.list_plan_presets().await?;
 
     let bundle = json!({
@@ -101,6 +102,7 @@ pub async fn create_backup(
         "routing_rules": rules,
         "users": users,
         "nodes": nodes,
+        "hosts": hosts,
         "presets": presets,
     });
     let plain = serde_json::to_string(&bundle).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -248,6 +250,9 @@ pub async fn openapi_spec() -> Json<Value> {
             "/api/v1/config/synthesize": { "get": { "summary": "Synthesize canonical Zurvan TOML" } },
             "/api/v1/zurvan/reload": { "post": { "summary": "Validate and arc-swap hot reload Zurvan Core" } },
             "/api/v1/users": { "get": { "summary": "List users" }, "post": { "summary": "Provision user" } },
+            "/api/v1/nodes/{id}": { "put": { "summary": "Edit a remote node" }, "delete": { "summary": "Remove a remote node" } },
+            "/api/v1/hosts": { "get": { "summary": "List ordered host profiles" }, "put": { "summary": "Save versioned host profiles" } },
+            "/api/v1/hosts/{node}/{inbound}": { "put": { "summary": "Replace subscription hosts using previous and hosts arrays" } },
             "/api/v1/nodes": { "get": { "summary": "List fleet nodes" }, "post": { "summary": "Register edge node" } },
             "/api/v1/system/settings": { "get": { "summary": "Get panel network & HTTPS settings" }, "put": { "summary": "Update panel settings" } },
             "/api/v1/system/tls/issue": { "post": { "summary": "Issue or renew panel TLS/ACME certificate" } },
@@ -760,6 +765,8 @@ pub async fn restore_backup(
         .map_err(|e| ApiError::BadRequest(format!("invalid backup bundle JSON: {e}")))?;
 
     let node_id = state.db.ensure_local_node().await?;
+    let guard = state.config_lock.lock().await;
+    let mut remap = std::collections::HashMap::new();
     let mut restored_inbounds = 0usize;
     let mut restored_outbounds = 0usize;
     let mut restored_rules = 0usize;
@@ -772,49 +779,15 @@ pub async fn restore_backup(
             let Some(tag) = item.get("tag").and_then(Value::as_str) else {
                 continue;
             };
-            let upsert = UpsertInboundRequest {
-                tag: tag.to_owned(),
-                protocol: item
-                    .get("protocol")
-                    .and_then(Value::as_str)
-                    .unwrap_or("vless")
-                    .to_owned(),
-                listen: item
-                    .get("listen")
-                    .and_then(Value::as_str)
-                    .unwrap_or("0.0.0.0")
-                    .to_owned(),
-                port: item
-                    .get("port")
-                    .and_then(Value::as_u64)
-                    .and_then(|p| u16::try_from(p).ok())
-                    .unwrap_or(443),
-                settings_json: item
-                    .get("settings_json")
-                    .and_then(Value::as_str)
-                    .unwrap_or("{}")
-                    .to_owned(),
-                tls_json: item
-                    .get("tls_json")
-                    .and_then(Value::as_str)
-                    .unwrap_or("{}")
-                    .to_owned(),
-                transport_json: item
-                    .get("transport_json")
-                    .and_then(Value::as_str)
-                    .unwrap_or("{}")
-                    .to_owned(),
-                sniff_enabled: item
-                    .get("sniff_enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                is_enabled: item
-                    .get("is_enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                ..UpsertInboundRequest::default()
-            };
-            if state.db.create_inbound(node_id, &upsert).await.is_ok() {
+            let mut merged = serde_json::to_value(UpsertInboundRequest::default())
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            if let (Some(base), Some(fields)) = (merged.as_object_mut(), item.as_object()) {
+                base.extend(fields.clone());
+            }
+            let upsert: UpsertInboundRequest = serde_json::from_value(merged)
+                .map_err(|e| ApiError::BadRequest(format!("Invalid inbound {tag}: {e}")))?;
+            if let Ok(saved) = state.db.create_inbound(node_id, &upsert).await {
+                remap.insert(item["id"].as_str().unwrap_or_default().to_owned(), saved.id);
                 restored_inbounds += 1;
             }
         }
@@ -934,6 +907,7 @@ pub async fn restore_backup(
     if let Some(items) = parsed.get("nodes").and_then(Value::as_array) {
         for item in items {
             if item.get("is_local").and_then(Value::as_bool).unwrap_or(false) {
+                remap.insert(item["id"].as_str().unwrap_or_default().to_owned(), node_id);
                 continue;
             }
             let Some(name) = item.get("name").and_then(Value::as_str) else {
@@ -963,12 +937,30 @@ pub async fn restore_backup(
                 lon: item.get("lon").and_then(Value::as_f64),
                 tags,
             };
-            if state.db.create_node(&req_node).await.is_ok() {
+            if let Ok(saved) = state.db.create_node(&req_node).await {
+                remap.insert(item["id"].as_str().unwrap_or_default().to_owned(), saved.id);
                 restored_nodes += 1;
             }
         }
     }
 
+    if let Some(raw) = parsed.get("hosts") {
+        let saved: didvan_db::hosts::Catalog = serde_json::from_value(raw.clone())
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let mut current = state.db.host_catalog().await?;
+        for mut host in saved.hosts {
+            if current.hosts.iter().any(|h| h.id == host.id) { continue; }
+            host.inbound_id = host.inbound_id.and_then(|id| remap.get(&id.to_string()).copied());
+            if let Some(old) = host.legacy_node_id {
+                host.legacy_node_id = Some(remap.get(&old.to_string()).copied().unwrap_or_else(Uuid::nil));
+            }
+            current.hosts.push(host);
+        }
+        if !state.db.save_catalog(&current).await? {
+            return Err(ApiError::Conflict("Host catalog changed".into()));
+        }
+    }
+    drop(guard);
     if let Some(items) = parsed.get("presets").and_then(Value::as_array) {
         for item in items {
             let Some(name) = item.get("name").and_then(Value::as_str) else {
@@ -1066,6 +1058,7 @@ async fn run_scheduled_backup(
     let rules = db.list_routing_rules().await.map_err(|e| e.to_string())?;
     let users = db.list_users().await.map_err(|e| e.to_string())?;
     let nodes = db.list_nodes().await.map_err(|e| e.to_string())?;
+    let hosts = db.host_catalog().await.map_err(|e| e.to_string())?;
     let presets = db.list_plan_presets().await.map_err(|e| e.to_string())?;
 
     let bundle = json!({
@@ -1076,6 +1069,7 @@ async fn run_scheduled_backup(
         "routing_rules": rules,
         "users": users,
         "nodes": nodes,
+        "hosts": hosts,
         "presets": presets,
     });
     let plain = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;

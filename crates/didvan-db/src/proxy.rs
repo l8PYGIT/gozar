@@ -629,7 +629,7 @@ impl Database {
 
     pub async fn list_inbound_groups(&self) -> Result<Vec<InboundGroupRecord>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, created_at, updated_at              FROM inbound_groups ORDER BY name ASC",
+            "SELECT id, name, description, created_at, updated_at, is_disabled              FROM inbound_groups ORDER BY name ASC",
         )
         .fetch_all(self.pool())
         .await?;
@@ -681,6 +681,7 @@ impl Database {
                 id: parse_uuid(&id_str)?,
                 name: row.try_get("name")?,
                 description: row.try_get("description")?,
+                is_disabled: row.try_get("is_disabled")?,
                 inbound_ids,
                 user_ids,
                 user_count,
@@ -704,12 +705,13 @@ impl Database {
 
         let mut tx = self.pool().begin().await?;
         sqlx::query(
-            "INSERT INTO inbound_groups (id, name, description, created_at, updated_at)              VALUES (?1, ?2, ?3, ?4, ?4)",
+            "INSERT INTO inbound_groups (id, name, description, created_at, updated_at, is_disabled)              VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
         )
         .bind(id.to_string())
         .bind(&name)
         .bind(&description)
         .bind(&now_str)
+        .bind(req.is_disabled.unwrap_or(false))
         .execute(&mut *tx)
         .await?;
 
@@ -732,6 +734,7 @@ impl Database {
             id,
             name,
             description,
+            is_disabled: req.is_disabled.unwrap_or(false),
             inbound_ids: unique_ids,
             user_ids: Vec::new(),
             user_count: 0,
@@ -747,7 +750,7 @@ impl Database {
         req: &UpsertInboundGroupRequest,
     ) -> Result<Option<InboundGroupRecord>, DbError> {
         let existing = sqlx::query(
-            "SELECT created_at FROM inbound_groups WHERE id = ?1",
+            "SELECT created_at, is_disabled FROM inbound_groups WHERE id = ?1",
         )
         .bind(id.to_string())
         .fetch_optional(self.pool())
@@ -764,12 +767,13 @@ impl Database {
 
         let mut tx = self.pool().begin().await?;
         sqlx::query(
-            "UPDATE inbound_groups SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+            "UPDATE inbound_groups SET name = ?1, description = ?2, updated_at = ?3, is_disabled = ?5 WHERE id = ?4",
         )
         .bind(&name)
         .bind(&description)
         .bind(&now_str)
         .bind(id.to_string())
+        .bind(req.is_disabled.unwrap_or(row.try_get("is_disabled")?))
         .execute(&mut *tx)
         .await?;
 
@@ -797,6 +801,7 @@ impl Database {
             id,
             name,
             description,
+            is_disabled: req.is_disabled.unwrap_or(row.try_get("is_disabled")?),
             inbound_ids: unique_ids,
             user_ids: Vec::new(),
             user_count: 0,

@@ -266,8 +266,8 @@ async fn main() {
             .await;
             match result {
                 Ok(()) => {
-                    let (active_connections, online_users) = match core.health().await {
-                        Ok(health) => (health.active_connections, health.online_users),
+                    let (active_connections, online_users, version) = match core.health().await {
+                        Ok(health) => (health.active_connections, health.online_users, health.version),
                         Err(err) => {
                             warn!(%err, "local core unavailable");
                             continue;
@@ -275,6 +275,8 @@ async fn main() {
                     };
 
                     let payload = AgentHeartbeatRequest {
+                        agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                        core_version: Some(version),
                         applied_lease: Some(sync_data.lease_id),
                         node_name: args.node_name.clone(),
                         active_connections,

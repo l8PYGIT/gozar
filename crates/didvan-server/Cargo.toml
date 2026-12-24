@@ -27,7 +27,7 @@ hmac.workspace = true
 mime_guess.workspace = true
 rand.workspace = true
 rcgen.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart"] }
 rust-embed.workspace = true
 rustls.workspace = true
 serde.workspace = true

@@ -116,7 +116,8 @@ impl Database {
         }
         if total != (0, 0) {
             let result = sqlx::query(
-                "UPDATE nodes SET traffic_up_bytes=traffic_up_bytes+?1, traffic_down_bytes=traffic_down_bytes+?2
+                "UPDATE nodes SET traffic_base=CASE WHEN reset_monthly=1 AND cap_month<>strftime('%Y-%m','now') THEN traffic_up_bytes+traffic_down_bytes ELSE traffic_base END,
+                 cap_month=strftime('%Y-%m','now'), traffic_up_bytes=traffic_up_bytes+?1, traffic_down_bytes=traffic_down_bytes+?2
                  WHERE (?3 IS NULL AND is_local=1) OR (name=?3 AND is_local=0)",
             )
             .bind(i64::try_from(total.0).map_err(|_| DbError::InvalidData("upload overflow".into()))?)

@@ -1,17 +1,24 @@
+import { NodeControls, useControls } from "@/components/node-controls";
 import { ConfirmAction } from "@/components/confirm-action";
 import { NodeAssignments, useFleet } from "@/components/fleet";
 import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
 import createGlobe from "cobe";
-import { Globe2, MapPin, Plus, Server } from "lucide-react";
+import { Globe2, MapPin, Pencil, Plus, Server } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { CountryFlag, getCountryName } from "@/components/ui/country-flag";
-import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
+import {
+  Badge,
+  Button,
+  Card,
+  InlineAlert,
+  Input,
+} from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
-import { opsApi } from "@/lib/api";
+import { opsApi, apiFetch, type NodeRecord } from "@/lib/api";
 import { STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { formatBytes, formatLabel } from "@/lib/utils";
 
@@ -37,7 +44,13 @@ const CITY_PRESETS: Array<{
 export function NodesPage() {
   const { t } = useI18n();
   const fleet = useFleet();
-  const { data: nodes, refetch } = useQuery({
+  const tools = useControls(fleet.superAdmin, fleet.fa);
+  const {
+    data: nodes,
+    refetch,
+    isPending,
+    error,
+  } = useQuery({
     queryKey: ["nodes"],
     queryFn: opsApi.listNodes,
     refetchInterval: 10_000,
@@ -46,13 +59,43 @@ export function NodesPage() {
   const [showMap, setShowMap] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [listRef] = useAutoAnimate();
-  const [name, setName] = useState("eu-fra-01");
-  const [address, setAddress] = useState("198.51.100.10");
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
   const [apiPort, setApiPort] = useState("9090");
-  const [tags, setTags] = useState("EU-Edge, Exit");
+  const [tags, setTags] = useState("");
   const [cityIdx, setCityIdx] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [editing, setEditing] = useState<NodeRecord | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const fa = fleet.fa;
+  const labels: Record<string, string> = {
+    online: "آنلاین",
+    offline: "آفلاین",
+    provisioning: "در انتظار اتصال",
+  };
+  const filtered = (nodes ?? []).filter(
+    (n) =>
+      (status === "all" || n.status === status) &&
+      [n.name, n.address, n.tags_json, n.country_code]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  function start(node: NodeRecord | null) {
+    setEditing(node);
+    setName(node?.name ?? "");
+    setAddress(node?.address ?? "");
+    setApiPort(String(node?.api_port ?? 9090));
+    setTags(node ? JSON.parse(node.tags_json).join(", ") : "");
+    setCityIdx(node ? -1 : 0);
+    setErrorMsg(null);
+    setOpen(true);
+    requestAnimationFrame(() => document.getElementById("node-name")?.focus());
+  }
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !showMap) return;
@@ -100,50 +143,249 @@ export function NodesPage() {
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const city = CITY_PRESETS[cityIdx] ?? CITY_PRESETS[0];
+    if (busy) return;
+    setBusy(true);
+    const city =
+      editing && cityIdx === -1
+        ? { cc: editing.country_code, lat: editing.lat, lon: editing.lon }
+        : (CITY_PRESETS[cityIdx] ?? CITY_PRESETS[0]);
     try {
-      await opsApi.createNode({
+      const payload = {
         name,
         address,
-        api_port: Number(apiPort) || 9090,
+        api_port: Number(apiPort),
         tags: tags
-          .split(",")
+          .split(/[,،]/)
           .map((t) => t.trim())
           .filter(Boolean),
         country_code: city.cc,
         lat: city.lat,
         lon: city.lon,
-      });
-      toast.success(t("Edge node '{name}' registered", { name }));
+      };
+      if (editing)
+        await apiFetch<void>(`/nodes/${editing.id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+      else await opsApi.createNode(payload);
+      setOpen(false);
+      toast.success(
+        editing
+          ? fa
+            ? "نود ویرایش شد"
+            : "Node updated"
+          : t("Edge node '{name}' registered", { name }),
+      );
       setName("");
       void fleet.refresh();
       void refetch();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Node registration failed";
+      const msg =
+        err instanceof Error ? err.message : "Node registration failed";
       setErrorMsg(msg);
       toast.error(msg);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <motion.div variants={STAGGER_CONTAINER} initial="hidden" animate="show" className="space-y-5">
+    <motion.div
+      variants={STAGGER_CONTAINER}
+      initial="hidden"
+      animate="show"
+      className="space-y-5"
+    >
       <motion.div variants={STAGGER_ITEM}>
         <h1 className="text-xl font-semibold tracking-tight text-[#FDFDFD]">
           {t("nodes.title")}
         </h1>
-        <p className="text-xs text-[#6E6E6E]">
-          {t("nodes.subtitle")}
-        </p>
+        <p className="text-xs text-[#6E6E6E]">{t("nodes.subtitle")}</p>
       </motion.div>
 
-      <InlineAlert message={errorMsg} onDismiss={() => setErrorMsg(null)} />
-
+      {open && (
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+        >
+          <Card className="p-5 space-y-4">
+            <h2 className="text-sm font-semibold">
+              {editing
+                ? fa
+                  ? "ویرایش نود"
+                  : "Edit Node"
+                : t("Register Remote Edge Node")}
+            </h2>
+            <InlineAlert
+              message={errorMsg}
+              onDismiss={() => setErrorMsg(null)}
+            />
+            <form onSubmit={handleRegister} className="space-y-4 text-xs">
+              <div className="grid gap-3 sm:grid-cols-[1fr_1.5fr_7rem]">
+                <label>
+                  {fa ? "نام نود" : "Node Name"}
+                  <Input
+                    id="node-name"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="eu-fra-01"
+                  />
+                </label>
+                <label>
+                  {fa ? "دامنه یا IP" : "Domain or IP"}
+                  <Input
+                    required
+                    dir="ltr"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="edge.example.com"
+                    className="font-mono"
+                  />
+                </label>
+                <label>
+                  {fa ? "پورت API" : "API Port"}
+                  <Input
+                    required
+                    dir="ltr"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={apiPort}
+                    onChange={(e) => setApiPort(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  {fa ? "موقعیت" : "Location"}
+                  <AppSelect
+                    value={String(cityIdx)}
+                    onValueChange={(v) => setCityIdx(Number(v))}
+                    options={[
+                      ...(editing
+                        ? [
+                            {
+                              value: "-1",
+                              label: fa
+                                ? "حفظ موقعیت فعلی"
+                                : "Keep Current Location",
+                            },
+                          ]
+                        : []),
+                      ...CITY_PRESETS.map((c, i) => ({
+                        value: String(i),
+                        label: i === 0 && fa ? "تشخیص از روی IP" : c.label,
+                      })),
+                    ]}
+                  />
+                </div>
+                <label>
+                  {fa ? "برچسب‌ها با ویرگول" : "Comma-separated Tags"}
+                  <Input
+                    value={tags}
+                    onChange={(e) => setTags(e.target.value)}
+                    placeholder="EU-Edge, Relay"
+                  />
+                </label>
+              </div>
+              {editing && name.trim() !== editing.name && (
+                <p className="text-[#F08700]">
+                  {fa
+                    ? "نام نود را در تنظیمات Agent هم تغییر دهید تا ارتباط قطع نماند."
+                    : "Update the Agent name too so it can reconnect."}
+                </p>
+              )}
+              {!editing && (
+                <p>
+                  {fa
+                    ? "پس از ثبت، کلید Agent بسازید و اینباندهای نود را انتخاب کنید."
+                    : "Create an Agent key and assign inbounds after registration."}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <Button disabled={busy || !name.trim() || !address.trim()}>
+                  {editing
+                    ? fa
+                      ? "ذخیره تغییرات"
+                      : "Save Changes"
+                    : t("Register Node")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setOpen(false)}
+                >
+                  {fa ? "انصراف" : "Cancel"}
+                </Button>
+              </div>
+            </form>
+          </Card>
+        </motion.div>
+      )}
       <motion.div variants={STAGGER_ITEM}>
-        <Card className="p-5 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <Server className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Registered Nodes")}</div>
-          <div ref={listRef} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
-            {(nodes ?? []).map((n) => {
+        <Card className="p-4 space-y-4">
+          <div className="flex flex-wrap gap-3 items-center">
+            <Server size={18} />
+            <span className="text-sm">
+              {t("Registered Nodes")} · {filtered.length}/{nodes?.length ?? 0}
+            </span>
+            <Input
+              className="flex-1 min-w-44"
+              placeholder={
+                fa
+                  ? "جست‌وجوی نام، آدرس یا برچسب"
+                  : "Search name, address or tag"
+              }
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <AppSelect
+              className="w-auto"
+              value={status}
+              onValueChange={setStatus}
+              options={[
+                { value: "all", label: fa ? "همه وضعیت‌ها" : "All Statuses" },
+                ...Array.from(new Set((nodes ?? []).map((n) => n.status))).map(
+                  (v) => ({
+                    value: v,
+                    label: fa ? (labels[v] ?? formatLabel(v)) : formatLabel(v),
+                  }),
+                ),
+              ]}
+            />
+            {fleet.admin && (
+              <Button disabled={open} onClick={() => start(null)}>
+                <Plus size={16} />
+                {fa ? "افزودن نود" : "Add Node"}
+              </Button>
+            )}
+          </div>
+          {tools.batch}
+          {error ? (
+            <InlineAlert
+              message={error.message}
+              onDismiss={() => void refetch()}
+            />
+          ) : (
+            !filtered.length && (
+              <p className="text-sm">
+                {isPending
+                  ? fa
+                    ? "در حال دریافت…"
+                    : "Loading…"
+                  : fa
+                    ? "نودی پیدا نشد"
+                    : "No nodes found"}
+              </p>
+            )
+          )}
+          <div
+            ref={listRef}
+            className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start"
+          >
+            {filtered.map((n) => {
               const regionName = getCountryName(n.country_code);
               return (
                 <div
@@ -158,17 +400,29 @@ export function NodesPage() {
                           {n.name}
                         </span>
                         <Badge tone={n.status === "online" ? "blue" : "orange"}>
-                          {formatLabel(n.status)}
+                          {fa
+                            ? (labels[n.status] ?? formatLabel(n.status))
+                            : formatLabel(n.status)}
                         </Badge>
-                        {n.is_local && <Badge tone="grey">{t("Primary")}</Badge>}
+                        {n.is_local && (
+                          <Badge tone="grey">{t("Primary")}</Badge>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs">
                         <span className="font-mono text-[#FDFDFD]/85">
-                          {n.address}:{n.api_port}
+                          <bdi dir="ltr">
+                            {n.address.includes(":")
+                              ? "[" + n.address + "]"
+                              : n.address}
+                            :{n.api_port}
+                          </bdi>
                         </span>
                         {regionName && (
                           <span className="inline-flex items-center gap-1 text-[#FDFDFD]/75">
-                            <MapPin className="h-3 w-3 text-[#007BB5] shrink-0" strokeWidth={2} />
+                            <MapPin
+                              className="h-3 w-3 text-[#007BB5] shrink-0"
+                              strokeWidth={2}
+                            />
                             <span>{regionName}</span>
                             {n.country_code && (
                               <span className="font-mono text-[#6E6E6E]">
@@ -179,18 +433,30 @@ export function NodesPage() {
                         )}
                         {n.last_seen_at && (
                           <span className="font-mono text-[#6E6E6E]">
-                            · {new Date(n.last_seen_at).toLocaleTimeString()}
+                            ·{" "}
+                            {new Date(n.last_seen_at).toLocaleString(
+                              fa ? "fa-IR" : "en",
+                            )}
                           </span>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-[#6E6E6E] pt-0.5">
-                        {!n.is_local && ((n.cpu_percent ?? 0) > 0 || (n.memory_used_bytes ?? 0) > 0) && (
-                          <>
-                            <span>CPU {(n.cpu_percent ?? 0).toFixed(1)}%</span>
-                            <span>RAM {formatBytes(n.memory_used_bytes ?? 0)}</span>
-                          </>
-                        )}
-                        <span>{n.active_connections ?? 0} Conns</span>
+                        {!n.is_local &&
+                          ((n.cpu_percent ?? 0) > 0 ||
+                            (n.memory_used_bytes ?? 0) > 0) && (
+                            <>
+                              <span>
+                                CPU {(n.cpu_percent ?? 0).toFixed(1)}%
+                              </span>
+                              <span>
+                                RAM {formatBytes(n.memory_used_bytes ?? 0)}
+                              </span>
+                            </>
+                          )}
+                        <span>
+                          {n.active_connections ?? 0}{" "}
+                          {fa ? "اتصال" : "Connections"}
+                        </span>
                         <span className="text-[#007BB5]">
                           ↓ {formatBytes(n.traffic_down_bytes ?? 0)}
                         </span>
@@ -198,16 +464,43 @@ export function NodesPage() {
                           ↑ {formatBytes(n.traffic_up_bytes ?? 0)}
                         </span>
                         <span className="text-[#FDFDFD]/85">
-                          {t("nodes.traffic")}: {formatBytes((n.traffic_down_bytes ?? 0) + (n.traffic_up_bytes ?? 0))}
+                          {t("nodes.traffic")}:{" "}
+                          {formatBytes(
+                            (n.traffic_down_bytes ?? 0) +
+                              (n.traffic_up_bytes ?? 0),
+                          )}
                         </span>
                       </div>
                     </div>
                   </div>
-                  {!n.is_local && (
-                    <ConfirmAction label={fleet.fa?"حذف نود":"Remove node"} description={n.name+" · "+n.address}
-                      run={async()=>{await opsApi.deleteNode(n.id);await Promise.all([refetch(),fleet.refresh()]);}}/>
+                  {fleet.admin && !n.is_local && (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={open}
+                        onClick={() => start(n)}
+                      >
+                        <Pencil size={14} />
+                        {fa ? "ویرایش" : "Edit"}
+                      </Button>
+                      <ConfirmAction
+                        label={fleet.fa ? "حذف نود" : "Remove node"}
+                        description={n.name + " · " + n.address}
+                        run={async () => {
+                          await opsApi.deleteNode(n.id);
+                          await Promise.all([refetch(), fleet.refresh()]);
+                        }}
+                      />
+                    </div>
                   )}
-                  <NodeAssignments node={n} fleet={fleet}/>
+                  {n.tags_json !== "[]" && (
+                    <p className="w-full text-xs break-words">
+                      {JSON.parse(n.tags_json).join(" · ")}
+                    </p>
+                  )}
+                  <NodeControls node={n} tools={tools} />
+                  <NodeAssignments node={n} fleet={fleet} />
                 </div>
               );
             })}
@@ -215,49 +508,32 @@ export function NodesPage() {
         </Card>
       </motion.div>
 
-      <motion.div variants={STAGGER_ITEM} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <Card className="lg:col-span-5 p-5 flex flex-col items-center justify-center gap-3">
+      <motion.div variants={STAGGER_ITEM}>
+        <Card className="p-5 flex flex-col items-center justify-center gap-3">
           <div className="flex items-center gap-2 text-xs font-mono text-[#6E6E6E] self-start">
             <Globe2 className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
             {fleet.fa ? "نقشهٔ نودها" : "Fleet map"} ({(nodes ?? []).length})
           </div>
-          <Button size="sm" variant="secondary" aria-expanded={showMap} onClick={() => setShowMap(!showMap)}>
-            {showMap ? (fleet.fa ? "بستن نقشه" : "Hide map") : (fleet.fa ? "نمایش نقشه" : "Show map")}
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded={showMap}
+            onClick={() => setShowMap(!showMap)}
+          >
+            {showMap
+              ? fleet.fa
+                ? "بستن نقشه"
+                : "Hide map"
+              : fleet.fa
+                ? "نمایش نقشه"
+                : "Show map"}
           </Button>
-          {showMap && <canvas ref={canvasRef} className="w-[280px] h-[280px] max-w-full" />}
-        </Card>
-
-        <Card className="lg:col-span-7 p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <Plus className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />{t("Register Remote Edge Node")}</div>
-          <form onSubmit={handleRegister} className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="eu-fra-01" />
-              <Input
-                required
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder={t("IP or Hostname")}
-                className="font-mono"
-              />
-              <Input value={apiPort} onChange={(e) => setApiPort(e.target.value)} className="font-mono" />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <AppSelect
-                value={String(cityIdx)}
-                onValueChange={(v) => setCityIdx(Number(v))}
-                options={CITY_PRESETS.map((c, idx) => ({ value: String(idx), label: c.label }))}
-              />
-              <Input
-                value={tags}
-                onChange={(e) => setTags(e.target.value)}
-                placeholder="EU-Edge, Relay-Entry"
-              />
-            </div>
-            <Button type="submit" size="sm">{t("Register Node")}</Button>
-          </form>
-
-          <p className="text-xs leading-6">{fleet.fa?"پس از ثبت، از بخش کلیدهای API برای همین نود کلید Agent بسازید. سپس اینباندهای مجاز را از فهرست نودها انتخاب کنید.":"Register the node, create its agent key in API Keys, then assign inbounds in the node list."}</p>
+          {showMap && (
+            <canvas
+              ref={canvasRef}
+              className="w-[280px] h-[280px] max-w-full"
+            />
+          )}
         </Card>
       </motion.div>
     </motion.div>

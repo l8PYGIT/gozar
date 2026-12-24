@@ -114,8 +114,8 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         for inbound_id in inbound_ids {
             let _ = sqlx::query(
-                "INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at) \
-                 VALUES (?1, ?2, ?3, 'uuid', '{}', 1, ?4)",
+                "INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at, direct_access) \
+                 VALUES (?1, ?2, ?3, 'uuid', '{}', 1, ?4, 1)",
             )
             .bind(user_id.to_string())
             .bind(inbound_id.to_string())
@@ -137,11 +137,11 @@ impl Database {
     ) -> Result<(), DbError> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "INSERT INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6) \
+            "INSERT INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at, direct_access) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 1) \
              ON CONFLICT(user_id, inbound_id) DO UPDATE SET \
              credential_enc = excluded.credential_enc, credential_kind = excluded.credential_kind, \
-             extra_json = excluded.extra_json, enabled = 1",
+             extra_json = excluded.extra_json, enabled = 1, direct_access = 1",
         )
         .bind(user_id.to_string())
         .bind(inbound_id.to_string())
@@ -158,7 +158,10 @@ impl Database {
         &self,
     ) -> Result<Vec<didvan_shared::UserInboundBinding>, DbError> {
         let rows = sqlx::query(
-            "SELECT b.user_id, b.inbound_id, b.credential_kind, b.credential_enc, b.extra_json, b.enabled, \
+            "SELECT b.user_id, b.inbound_id, b.credential_kind, b.credential_enc, b.extra_json, \
+             (b.enabled AND (b.direct_access OR EXISTS (SELECT 1 FROM user_groups ug \
+             JOIN inbound_groups g ON ug.group_id=g.id AND NOT g.is_disabled \
+             JOIN inbound_group_members gm ON gm.group_id=g.id WHERE ug.user_id=b.user_id AND gm.inbound_id=b.inbound_id))) AS enabled, \
              CASE WHEN json_valid(i.transport_json) THEN \
              COALESCE(lower(json_extract(i.transport_json, '$.type')) = 'worker-ws', 0) ELSE 0 END AS worker \
              FROM user_inbounds b JOIN inbounds i ON i.id = b.inbound_id",
@@ -382,7 +385,7 @@ impl Database {
                 continue;
             }
             sqlx::query(
-                "UPDATE user_inbounds SET enabled = 0 WHERE user_id = ?1 AND inbound_id = ?2",
+                "UPDATE user_inbounds SET enabled = 0 WHERE direct_access=0 AND user_id = ?1 AND inbound_id = ?2",
             )
             .bind(user_id.to_string())
             .bind(ib_id.to_string())
@@ -393,8 +396,13 @@ impl Database {
     }
 
     pub async fn list_user_inbound_ids(&self, user_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar::<_, String>("SELECT inbound_id FROM user_inbounds b WHERE user_id=?1 AND enabled=1 AND (direct_access=1 OR EXISTS (SELECT 1 FROM user_groups ug JOIN inbound_groups g ON ug.group_id=g.id AND NOT g.is_disabled JOIN inbound_group_members gm ON gm.group_id=g.id WHERE ug.user_id=b.user_id AND gm.inbound_id=b.inbound_id))")
+            .bind(user_id.to_string()).fetch_all(self.pool()).await?.iter().map(|id|parse_uuid(id)).collect()
+    }
+
+    pub async fn list_direct_inbound_ids(&self, user_id: Uuid) -> Result<Vec<Uuid>, DbError> {
         let rows = sqlx::query(
-            "SELECT inbound_id FROM user_inbounds WHERE user_id = ?1 AND enabled = 1",
+            "SELECT inbound_id FROM user_inbounds WHERE user_id = ?1 AND enabled = 1 AND direct_access=1",
         )
         .bind(user_id.to_string())
         .fetch_all(self.pool())
@@ -412,6 +420,7 @@ impl Database {
         user_id: Uuid,
         inbound_ids: &[Uuid],
         credential_enc: &str,
+        direct: &[Uuid],
     ) -> Result<(), DbError> {
         let mut tx = self.pool().begin().await?;
         sqlx::query("DELETE FROM user_inbounds WHERE user_id = ?1")
@@ -427,14 +436,15 @@ impl Database {
             let ib_id = parse_uuid(&ib_str)?;
             let enabled = i64::from(inbound_ids.contains(&ib_id));
             let _ = sqlx::query(
-                "INSERT OR REPLACE INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at) \
-                 VALUES (?1, ?2, ?3, 'uuid', '{}', ?4, ?5)",
+                "INSERT OR REPLACE INTO user_inbounds (user_id, inbound_id, credential_enc, credential_kind, extra_json, enabled, created_at, direct_access) \
+                 VALUES (?1, ?2, ?3, 'uuid', '{}', ?4, ?5, ?6)",
             )
             .bind(user_id.to_string())
             .bind(ib_id.to_string())
             .bind(credential_enc)
             .bind(enabled)
             .bind(&now)
+            .bind(direct.contains(&ib_id))
             .execute(&mut *tx)
             .await?;
         }
