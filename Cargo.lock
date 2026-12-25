@@ -758,7 +758,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "didvan-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "didvan-shared",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "didvan-db"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "didvan-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "didvan-shared"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "didvan-zurvan"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "didvan-shared",

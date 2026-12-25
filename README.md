@@ -12,11 +12,11 @@ See [the isolated vpnforgods stack guide](RUSTOPS.md) for image builds, private 
 
 ## Worker branch
 
-This branch adds an optional [Cloudflare Worker over WSS](worker/README.md). Build both projects from their matching Worker branches. The v0.2.0 release archives do not include this feature. The protected VLESS inbound requires TLS and a separate relay token.
+This branch adds an optional [Cloudflare Worker over WSS](worker/README.md), included in the `v0.3.0` release built from `codex/worker-ingress`. Build `thehole` from its matching Worker branch if you enable it. The protected VLESS inbound requires TLS and a separate relay token.
 
-## Paired release
+## Release
 
-[Download v0.2.0](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use matching panel, agent and core versions. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed VLESS includes a Linux REALITY worker tested with Xray 26.12.22 over raw TCP. Check the release record for qualification status and field testing limits.
+[Download v0.3.0](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use the compatible [thehole v0.2.0](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) core with this release. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed VLESS includes a Linux REALITY worker tested with Xray 26.12.22 over raw TCP. Check the release record for qualification status and field testing limits.
 
 ## Build and verify
 

@@ -1,11 +1,17 @@
-## Paired release v0.2.0
+## Release v0.3.0
 
-This build targets Linux x86_64 with glibc 2.39 or newer. Use the same version of [Gozar](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0), its agent and [thehole](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0). Download each archive and SHA256SUMS to a separate directory. Verify the archive before extraction. Checksums detect corruption and are unsigned.
+- Bundled Monaco code editor offline with `worker-src 'self' blob:` CSP, wired subscription portal branding/HWID fields, and removed the dead `/cores` UI route.
+- Added user notes (CRUD, search, backup/restore), 4-tab user details modal (`Subscription & QR`, `Devices (HWID)`, `Fetch History`, `Traffic Chart` `24h`/`7d`/`30d` with >35d pruning), simultaneous filters, and formula-safe CSV/JSON export.
+- Added node source-IP/CIDR pinning (`allowed_ips_json` + `agent.ip_rejected` audit), in-card `edge:<node_id>` key lifecycle with 1-click rotation, and cooldown alert dispatcher (`node_offline`, `node_quota`, `user_expired`, `user_limited`, `admin_login_failed`).
+- Added host Mux and TLS Fragment overrides (`xray`, `singbox`, VLESS URIs), drag-and-drop host priority reorder, multi-format subscription preview debugger, and bilingual FA/EN RTL mobile portal polish with 8 client deep links.
+- Added frontend code-splitting, 5 new API integration tests, and verified live desktop/mobile browser fixes.
+
+This build targets Linux x86_64 with glibc 2.39 or newer. Use [Gozar](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0), its agent and the compatible [thehole](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) core. Download each archive and SHA256SUMS to a separate directory. Verify the archive before extraction. Checksums detect corruption and are unsigned.
 
 ```bash
 sha256sum --strict -c SHA256SUMS
-tar -xzf gozar-v0.2.0-linux-x86_64.tar.gz
-bash gozar-v0.2.0-linux-x86_64/install.sh
+tar -xzf gozar-v0.3.0-linux-x86_64.tar.gz
+bash gozar-v0.3.0-linux-x86_64/install.sh
 ```
 
 The installer verifies the extracted files and switches the per-product `current` symlink under `$HOME/.local/opt` or `$PREFIX`. It never starts a service. Archive names use the fork brands. Installed binaries also have legacy aliases. Build from the tagged source on older systems.
