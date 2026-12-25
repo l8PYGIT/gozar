@@ -19,11 +19,11 @@ pub struct Template {
 
 impl Template {
     pub fn prepare(&self, list: &mut [InboundRecord], username: &str) {
-        if self.shuffle {
+        if self.shuffle && matches!(self.format.as_str(),"base64"|"raw") {
             list.shuffle(&mut rand::thread_rng());
         }
         for (index, ib) in list.iter_mut().enumerate() {
-            if self.shuffle {
+            if self.shuffle && matches!(self.format.as_str(),"base64"|"raw") {
                 ib.sub_sort_order = i32::try_from(index).unwrap_or(i32::MAX);
             }
             let name = if ib.remark.trim().is_empty() {

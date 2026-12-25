@@ -105,6 +105,9 @@ impl Lease {
 
 #[derive(Debug, Clone)]
 pub struct AppState {
+    pub started: Instant,
+    pub recovery_probe: Arc<std::sync::Mutex<Option<Uuid>>>,
+    pub last_exit: Arc<std::sync::Mutex<Option<String>>>,
     pub pending: Arc<DashMap<Uuid, Lease>>,
     pub applied: Arc<DashMap<Uuid, Lease>>,
     pub config_lock: Arc<tokio::sync::Mutex<()>>,
@@ -134,6 +137,9 @@ impl AppState {
         secure_cookies: bool,
     ) -> Self {
         Self {
+            started: Instant::now(),
+            last_exit: Arc::default(),
+            recovery_probe: Arc::default(),
             pending: Arc::default(),
             applied: Arc::default(),
             config_lock: Arc::default(),

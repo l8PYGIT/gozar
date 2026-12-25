@@ -127,6 +127,8 @@ impl ZurvanSupervisor {
         let mut cmd = Command::new(&self.binary_path);
         for name in [
             "DIDVAN_MASTER_KEY",
+            "GOZAR_PROBES",
+            "GOZAR_PROBE_KEY",
             "DIDVAN_INIT_PASSWORD",
             "DIDVAN_ZURVAN_TOKEN",
             "DIDVAN_API_KEY",

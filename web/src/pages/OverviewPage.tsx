@@ -1,3 +1,4 @@
+import { RouteHealth } from "@/components/route-health";
 import NumberFlow from "@number-flow/react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, ArrowDownUp, Cpu, HardDrive, Network, Play, RefreshCw, Square } from "lucide-react";
@@ -52,6 +53,10 @@ export function OverviewPage({
   const rollupPoints = rollups ?? [];
   const rollupDownTotal = rollupPoints.reduce((acc, p) => acc + p.bytes_down, 0);
   const rollupUpTotal = rollupPoints.reduce((acc, p) => acc + p.bytes_up, 0);
+  const peak = rollupPoints.reduce<(typeof rollupPoints)[number] | undefined>(
+    (best, point) => !best || point.bytes_down + point.bytes_up > best.bytes_down + best.bytes_up ? point : best,
+    undefined,
+  );
   const rollupTotal = rollupDownTotal + rollupUpTotal;
 
   const memPct =
@@ -303,6 +308,7 @@ export function OverviewPage({
         </Card>
       </motion.div>
 
+      {admin && <motion.div variants={STAGGER_ITEM}><RouteHealth status={status} owner={auth.data?.admin?.role==="super_admin"}/></motion.div>}
       <motion.div variants={STAGGER_ITEM}>
         <Card className="p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -326,6 +332,11 @@ export function OverviewPage({
               </Badge>
             </div>
           </div>
+          {peak && rollupTotal > 0 && (
+            <p className="text-xs text-[#FDFDFD]/80">
+              {fa ? "ساعت اوج مصرف" : "Peak Traffic Hour"} · {new Date(peak.bucket_ts).toLocaleString(fa ? "fa-IR" : "en", {weekday:"short",hour:"2-digit",minute:"2-digit"})} · {formatBytes(peak.bytes_up + peak.bytes_down)}
+            </p>
+          )}
           {rollupPoints.length === 0 ? (
             <div className="flex h-36 items-center justify-center rounded-lg bg-[#161616] border border-[#6E6E6E]/20 text-xs text-[#6E6E6E]">{t("Hourly traffic buckets will appear here as users transfer data through thehole.")}</div>
           ) : (

@@ -28,6 +28,13 @@ impl Database {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    pub node_id: Option<Uuid>,
+    pub machine: String,
+    pub uplink: String,
+    pub dns_provider: String,
+    pub certificate: String,
+    pub certificate_expires: Option<i64>,
+    pub dependencies: Vec<String>,
     pub remark: String,
     pub addresses: Vec<String>,
     pub port: Option<u16>,

@@ -128,6 +128,8 @@ impl Database {
                 return Err(DbError::NotFound);
             }
         }
+        sqlx::query("UPDATE nodes SET last_snapshot_at=unixepoch() WHERE (?1 IS NULL AND is_local=1) OR (name=?1 AND is_local=0)")
+            .bind(node).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(disabled)
     }

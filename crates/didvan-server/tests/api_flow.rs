@@ -222,7 +222,7 @@ async fn phases_7_to_14_inbounds_certs_routing_synth_and_public_sub() {
                 .header(header::COOKIE, &cookie)
                 .header("x-csrf-token", &login_res.csrf_token)
                 .body(Body::from(
-                    r#"{"tag":"vless-main","protocol":"vless","listen":"0.0.0.0","port":443,"settings_json":"{\"flow\":\"xtls-rprx-vision\"}","tls_json":"{\"server_name\":\"www.cloudflare.com\"}","transport_json":"{}","sniff_enabled":true,"is_enabled":true}"#,
+                    r#"{"tag":"vless-main","allow_all_users":true,"protocol":"vless","listen":"0.0.0.0","port":443,"settings_json":"{\"flow\":\"xtls-rprx-vision\"}","tls_json":"{\"server_name\":\"www.cloudflare.com\"}","transport_json":"{}","sniff_enabled":true,"is_enabled":true}"#,
                 ))
                 .unwrap_or_else(|_| unreachable!()),
         )
@@ -307,6 +307,12 @@ async fn phases_7_to_14_inbounds_certs_routing_synth_and_public_sub() {
     let sub: didvan_shared::SubscriptionProfile =
         serde_json::from_slice(&sub_bytes).unwrap_or_else(|_| unreachable!());
 
+    let inbound:serde_json::Value=serde_json::from_slice(&axum::body::to_bytes(ib_resp.into_body(),usize::MAX).await.unwrap_or_else(|_|unreachable!())).unwrap_or_else(|_|unreachable!());
+    let saved=app.clone().oneshot(Request::put("/api/v1/hosts")
+        .header(header::CONTENT_TYPE,"application/json").header(header::COOKIE,&cookie)
+        .header("x-csrf-token",&login_res.csrf_token)
+        .body(Body::from(serde_json::json!({"version":0,"hosts":[{"id":uuid::Uuid::new_v4(),"inbound_id":inbound["id"],"profile":{"remark":"test","addresses":["a.test"]}}]}).to_string())).unwrap_or_else(|_|unreachable!())).await.unwrap_or_else(|_|unreachable!());
+    assert_eq!(saved.status(),StatusCode::OK);
     let public_sub = app
         .oneshot(
             Request::builder()
@@ -622,6 +628,11 @@ async fn public_sub_browser_and_client_negotiation_with_custom_panel_path() {
         .unwrap_or_else(|_| unreachable!());
     assert_eq!(created.sub_token, "tok_browser_test_123");
 
+    let local=db.ensure_local_node().await.unwrap_or_else(|_|unreachable!());
+    let request=serde_json::from_value(serde_json::json!({"tag":"test","protocol":"vless","listen":"127.0.0.1","port":443,"sniff_enabled":false,"is_enabled":true,"allow_all_users":true,"settings_json":"{}","tls_json":"{}","transport_json":"{}"})).unwrap_or_else(|_|unreachable!());
+    let ib=db.create_inbound(local,&request).await.unwrap_or_else(|_|unreachable!());
+    let catalog=serde_json::from_value(serde_json::json!({"version":0,"hosts":[{"id":uuid::Uuid::new_v4(),"inbound_id":ib.id,"profile":{"remark":"test","addresses":["a.test"]}}]})).unwrap_or_else(|_|unreachable!());
+    assert!(db.save_catalog(&catalog).await.is_ok_and(|v|v));
     let vault = SecretVault::generate_random();
     let (log_tx, _log_rx) = broadcast::channel(32);
     let Ok(zurvan) = ZurvanBridge::new(
@@ -753,6 +764,21 @@ async fn admin_session(app: &axum::Router) -> Result<(String, LoginResponse), Bo
     Ok((cookie, login))
 }
 
+async fn download(app:&axum::Router, token:&str, format:&str) -> Result<axum::response::Response,Box<dyn std::error::Error>> {
+    Ok(app.clone().oneshot(Request::builder().uri(format!("/sub/{token}?format={format}"))
+        .header(header::HOST, "panel.example").body(Body::empty())?).await?)
+}
+
+async fn empty_routes(app:&axum::Router,token:&str)->Result<(),Box<dyn std::error::Error>>{
+    for fmt in ["raw","base64","clash","singbox","zurvan","xray"] {
+        let response=download(app,token,fmt).await?;
+        assert_eq!(response.status(),StatusCode::SERVICE_UNAVAILABLE,"{fmt}");
+        assert_eq!(response.headers()[header::RETRY_AFTER],"15");
+        assert_eq!(response.headers()[header::CACHE_CONTROL],"no-store");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn node_edits_and_subscription_hosts() -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{Value, json};
@@ -838,6 +864,11 @@ async fn node_edits_and_subscription_hosts() -> Result<(), Box<dyn std::error::E
     let uris = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
     assert!(uris[0]["uri"].to_string().contains("a.example.com:8443"));
     assert!(uris[1]["uri"].to_string().contains("b.example.com:443"));
+    let token = sub["sub_token"].as_str().ok_or("missing token")?;
+    for fmt in ["raw","base64","clash","singbox","zurvan"] {
+        assert_eq!(download(&app,token,fmt).await?.status(),StatusCode::OK,"{fmt}");
+    }
+    assert_eq!(download(&app,token,"xray").await?.status(),StatusCode::NOT_ACCEPTABLE);
     call(
         Method::PUT,
         &route,
@@ -847,7 +878,7 @@ async fn node_edits_and_subscription_hosts() -> Result<(), Box<dyn std::error::E
     .await?;
     let restored = call(Method::GET, &links, Value::Null, StatusCode::OK).await?;
     assert_eq!(restored.as_array().map(Vec::len), Some(0));
-    Ok(())
+    empty_routes(&app,token).await
 }
 
 #[tokio::test]

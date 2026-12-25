@@ -357,6 +357,16 @@ async fn visible_inbounds(
     sub: &didvan_shared::SubscriptionProfile,
     status: &str,
 ) -> Result<(Vec<didvan_shared::InboundRecord>, u32), ApiError> {
+    let catalog=super::resilience::catalog_for(state,sub.id).await?;
+    routes_for(state,sub,status,&catalog,RouteUse::Publish).await
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(super) enum RouteUse { Publish, Order, Probe }
+
+pub(super) async fn routes_for(
+    state:&AppState, sub:&SubscriptionProfile,status:&str,catalog:&didvan_db::hosts::Catalog,purpose:RouteUse
+)->Result<(Vec<didvan_shared::InboundRecord>,u32),ApiError>{
     let id = sub.id;
     let mut seen = std::collections::HashSet::new();
     let mut all = state.db.list_inbounds().await?;
@@ -364,8 +374,8 @@ async fn visible_inbounds(
     let controls = state.db.controls().await?;
     let mut nodes = state.db.list_nodes().await?;
     nodes.retain(|n| !controls.iter().any(|c| c.id == n.id && c.blocked()));
-    let local_live =
-        didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some();
+    let recovering = purpose != RouteUse::Probe && state.recovery_probe.lock().map_or(true,|gate|gate.is_some());
+    let local_live = !recovering && (didvan_zurvan::external_core() || state.zurvan.supervisor.snapshot().await.pid.is_some());
     all.retain(|ib| {
         crate::split_pair::pair(ib).is_none_or(|pair| {
             nodes.iter().any(|n| {
@@ -381,14 +391,15 @@ async fn visible_inbounds(
                 .is_some_and(|l| l.confirms(ib))
         })
     });
-    let catalog = state.db.host_catalog().await?;
     let local_excluded = state.db.local_excluded_inbounds().await?;
     let mut visible = Vec::new();
     let mut count = 0;
+    let allowed=|lease:&crate::state::Lease,ib:&didvan_shared::InboundRecord| if purpose==RouteUse::Order {lease.confirms(ib)} else {lease.permits(id,ib)};
     for node in nodes.into_iter().filter(|n| assigned.contains(&n.id)) {
         let before = visible.len();
         let mut node_confirmed = false;
         if node.is_local {
+            if recovering { continue; }
             let local_allowed = |ib: &didvan_shared::InboundRecord| {
                 crate::split_pair::pair(ib)
                     .map_or(!local_excluded.contains(&ib.id), |p| p.upload == node.id)
@@ -400,7 +411,7 @@ async fn visible_inbounds(
                 node_confirmed = true;
                 visible.extend(
                     all.iter()
-                        .filter(|ib| local_allowed(ib) && lease.permits(id, ib))
+                        .filter(|ib| local_allowed(ib) && allowed(&lease, ib))
                         .cloned(),
                 );
             }
@@ -412,7 +423,7 @@ async fn visible_inbounds(
             node_confirmed = true;
             for ib in all.iter().filter(|i| {
                 crate::split_pair::pair(i).map_or(ids.contains(&i.id), |p| p.upload == node.id)
-                    && lease.permits(id, i)
+                    && allowed(&lease, i)
             }) {
                 let mut remote = ib.clone();
                 remote.tag = format!("{} · {}", node.name, ib.tag);
@@ -423,11 +434,12 @@ async fn visible_inbounds(
                 visible.push(remote);
             }
         }
-        super::hosts::expand(&mut visible, before, node.id, &catalog, sub, status, &mut seen);
+        super::hosts::expand(&mut visible, before, node.id, catalog, sub, status, &mut seen);
         if node_confirmed || visible.len() > before {
             count += 1;
         }
     }
+    visible.sort_by_key(|i|i.sub_sort_order);
     Ok((visible, count))
 }
 
@@ -553,7 +565,7 @@ async fn resolve_template(
     }
 }
 
-fn render_payload(
+pub(super) fn render_payload(
     format: &str,
     host: &str,
     sub: &SubscriptionProfile,
@@ -663,17 +675,9 @@ pub async fn public_sub_endpoint(
         .ok_or_else(|| ApiError::NotFound("subscription not found".to_owned()))?;
     let status = effective_status(&sub);
     let active_user = matches!(status, "active" | "on_hold");
-    let (mut inbounds, online_nodes) = resolve_subscription_inbounds(&state, &sub, status).await?;
+    let (mut inbounds, _) = resolve_subscription_inbounds(&state, &sub, status).await?;
     if !active_user && inbounds.is_empty() {
         return Err(ApiError::NotFound("subscription not available".into()));
-    }
-    if active_user && online_nodes == 0 && inbounds.is_empty() && crate::sync::managed() {
-        return Ok((
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(header::RETRY_AFTER, "15"), (header::CACHE_CONTROL, "no-store")],
-            "No confirmed route available",
-        )
-            .into_response());
     }
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let host = resolve_panel_host(req_host.as_ref().map(|h| h.0.as_str()), &headers, &uri);
@@ -685,29 +689,23 @@ pub async fn public_sub_endpoint(
             ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib, sub.id, &bindings)
         });
     }
-    if matches!(format, "singbox" | "clash") {
-        inbounds.retain(|ib| !crate::share_uri::is_split(&ib.transport_json));
-        if inbounds.is_empty() {
-            return Ok((
-                StatusCode::NOT_ACCEPTABLE,
-                "Split-IP requires Xray JSON or TheHole TOML",
-            )
-                .into_response());
-        }
-    }
-    if format == "xray"
-        && !inbounds
-            .iter()
-            .any(|ib| crate::share_uri::is_split(&ib.transport_json))
-    {
-        return Ok((StatusCode::NOT_ACCEPTABLE, "No Split-IP routes").into_response());
+    let unavailable = || (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "15"), (header::CACHE_CONTROL, "no-store")],
+        "No confirmed route available",
+    ).into_response();
+    if inbounds.is_empty() { return Ok(unavailable()); }
+    inbounds.retain(|ib| super::payload::supports(ib, format));
+    if inbounds.is_empty() {
+        return Ok((StatusCode::NOT_ACCEPTABLE, [(header::CACHE_CONTROL,"no-store")],
+            "No route compatible with this client format").into_response());
     }
     let sub_settings = load_sub_settings(&state).await;
     if let Some(t) = &template {
         inbounds.sort_by_key(|ib| ib.sub_sort_order);
         t.prepare(&mut inbounds, &sub.username);
     }
-    if sub_settings.shuffle_configs && inbounds.len() > 1 {
+    if sub_settings.shuffle_configs && inbounds.len() > 1 && matches!(format,"base64"|"raw") {
         let mut rng = rand::thread_rng();
         inbounds.shuffle(&mut rng);
         for (idx, ib) in inbounds.iter_mut().enumerate() {
@@ -715,15 +713,18 @@ pub async fn public_sub_endpoint(
         }
     }
     let (content_type, raw_body) = render_payload(format, &host, &sub, &inbounds, &bindings);
-    super::devices::record(&state, sub.id, &headers, format).await?;
     let interval = template
         .as_ref()
         .map_or(sub_settings.update_interval_hours, |t| t.interval);
-    let body = if let Some(t) = template {
+    let body = if let Some(t) = &template {
         t.render(raw_body)?
     } else {
         raw_body
     };
+    if !super::payload::valid(format,&body,inbounds.len()) {
+        return Ok(unavailable());
+    }
+    super::devices::record(&state, sub.id, &headers, format).await?;
     Ok(build_sub_response(&sub, content_type, body, interval, &sub_settings))
 }
 

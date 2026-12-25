@@ -171,6 +171,7 @@ async fn main() {
 
     if !didvan_zurvan::external_core() {
         spawn_zurvan_autostart(state.clone());
+        didvan_server::routes::zurvan::watch_core(state.clone());
     }
     spawn_accounting_task(state.clone());
 

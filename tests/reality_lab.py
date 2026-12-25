@@ -24,6 +24,7 @@ def run(
     soak,
     token,
     bin_dir,
+    publish,
 ):
     subprocess.run(
         [
@@ -267,6 +268,7 @@ def run(
             listen=upload, transport_json=json.dumps(dict(transport, node_pair=pair))
         )
     ib = call("/inbounds", dict(inbound, tls_json=json.dumps(tls)), 201)
+    publish(ib, address=inbound["share_host_override"])
     bot = call(
         "/system/api-keys", {"name": "orders-test", "scope": "provisioning"}, 201
     )["raw_token"]

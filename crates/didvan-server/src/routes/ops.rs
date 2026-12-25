@@ -367,6 +367,9 @@ pub async fn create_user(
         .await?;
     let result = async {
         bind_user(&state, &auth, &req, &mut created).await?;
+        if auth.scope.as_deref()==Some("provisioning") {
+            super::resilience::preflight(&state,&created.sub_token,status).await?;
+        }
         if req.rate_pct.is_some() || req.raw_limit.is_some() {
             state
                 .db

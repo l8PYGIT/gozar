@@ -52,7 +52,11 @@ fn valid_extra(raw: &str) -> bool {
 }
 
 fn valid(p: &Profile) -> bool {
-    !p.remark.trim().is_empty()
+    clean(&p.machine) && clean(&p.uplink) && clean(&p.dns_provider) && clean(&p.certificate)
+        && p.certificate_expires.is_none_or(|t|chrono::DateTime::from_timestamp(t,0).is_some())
+        && p.dependencies.len() <= 32
+        && p.dependencies.iter().all(|v| clean(v) && !v.trim().is_empty())
+        && !p.remark.trim().is_empty()
         && clean(&p.remark)
         && p.port != Some(0)
         && p.download_port != Some(0)
@@ -92,12 +96,22 @@ pub async fn save(
 ) -> Result<Json<Catalog>, ApiError> {
     auth.require_permission(&state, "hosts", true).await?;
     let _lock = state.config_lock.lock().await;
+    validate_catalog(&state,&catalog).await?;
+    super::resilience::require_no_rollout(&state,catalog.version).await?;
+    if !state.db.save_catalog(&catalog).await? {
+        return Err(conflict());
+    }
+    Ok(Json(state.db.host_catalog().await?))
+}
+
+pub(super) async fn validate_catalog(state:&AppState,catalog:&Catalog)->Result<(),ApiError>{
     let old = state.db.host_catalog().await?;
     if old.version != catalog.version {
         return Err(conflict());
     }
     let mut ids = HashSet::new();
     let inbounds = state.db.list_inbounds().await?;
+    let nodes=state.db.list_nodes().await?;
     for host in &catalog.hosts {
         if !ids.insert(host.id) {
             return Err(ApiError::BadRequest("Duplicate host ID".into()));
@@ -117,6 +131,11 @@ pub async fn save(
             .iter()
             .find(|ib| Some(ib.id) == host.inbound_id && supported(ib))
             .ok_or_else(|| ApiError::BadRequest("Select an existing standard inbound".into()))?;
+        if host.profile.node_id.is_some_and(|id|
+            !nodes.iter().any(|n|n.id==id) || host.legacy_node_id.is_some_and(|prev|prev!=id)
+            || crate::split_pair::pair(ib).is_some_and(|pair|pair.upload!=id)) {
+            return Err(ApiError::BadRequest("Unknown or conflicting host node".into()));
+        }
         if !valid(&host.profile) {
             return Err(ApiError::BadRequest("Invalid host settings".into()));
         }
@@ -129,10 +148,7 @@ pub async fn save(
             ));
         }
     }
-    if !state.db.save_catalog(&catalog).await? {
-        return Err(conflict());
-    }
-    Ok(Json(state.db.host_catalog().await?))
+    Ok(())
 }
 
 fn conflict() -> ApiError {
@@ -174,6 +190,7 @@ pub async fn replace(
         ));
     }
     let mut catalog = state.db.host_catalog().await?;
+    super::resilience::require_no_rollout(&state,catalog.version).await?;
     let matches = |h: &Host| h.inbound_id == Some(inbound) && h.legacy_node_id == Some(node);
     let convert = |e: &Endpoint| Profile {
         remark: format!("{} · {}", ib.tag, e.label),
@@ -367,14 +384,16 @@ pub fn expand(
     for ib in visible.split_off(before) {
         if supported(&ib) {
             for (index, h) in catalog.hosts.iter().enumerate().filter(|(_, h)| {
-                h.inbound_id == Some(ib.id) && h.legacy_node_id.is_none_or(|id| id == node)
+                h.inbound_id == Some(ib.id) && h.legacy_node_id.is_none_or(|id| id == node) && h.profile.node_id.is_none_or(|id|id==node)
             }) {
                 let p = &h.profile;
                 if !p.disabled
                     && (p.statuses.is_empty() || p.statuses.iter().any(|s| s == status))
                     && seen.insert(h.id)
                 {
-                    visible.push(apply(&ib, p, sub, status, index));
+                    let mut item = apply(&ib, p, sub, status, index);
+                    item.node_id = node;
+                    visible.push(item);
                 }
             }
         }
@@ -437,6 +456,7 @@ pub struct HostPreviewResponse {
     pub username: String,
     pub effective_status: String,
     pub online_nodes: u32,
+    pub formats: Value,
     pub published: Vec<PreviewPublishedItem>,
     pub excluded: Vec<PreviewExcludedItem>,
 }
@@ -516,7 +536,7 @@ pub async fn preview(
         .await?
         .ok_or_else(|| ApiError::NotFound("Subscription not found".into()))?;
     let eff_status = super::subscriptions::effective_status(&sub);
-    let catalog = state.db.host_catalog().await?;
+    let catalog = super::resilience::catalog_for(&state,sub.id).await?;
     let all_inbounds = state.db.list_inbounds().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let panel_host = super::subscriptions::resolve_panel_host(
@@ -531,6 +551,8 @@ pub async fn preview(
             ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib, sub.id, &bindings)
         });
     }
+    effective_inbounds.sort_by_key(|i|i.sub_sort_order);
+    let formats=super::resilience::coverage(&catalog,&effective_inbounds);
     let uris = crate::share_uri::build_share_uris(
         &panel_host,
         None,
@@ -540,18 +562,7 @@ pub async fn preview(
     );
     let mut published = Vec::new();
     for (ib, item) in effective_inbounds.iter().zip(uris.iter()) {
-        let host_id = catalog
-            .hosts
-            .iter()
-            .find(|h| {
-                h.inbound_id == Some(ib.id)
-                    && !h.profile.disabled
-                    && h.profile
-                        .addresses
-                        .iter()
-                        .any(|a| ib.share_host_override.as_deref() == Some(a.as_str()))
-            })
-            .map(|h| h.id);
+        let host_id=super::resilience::source(&catalog,ib).map(|h|h.id);
         published.push(PreviewPublishedItem {
             host_id,
             inbound_id: ib.id,
@@ -586,6 +597,7 @@ pub async fn preview(
         username: sub.username,
         effective_status: eff_status.to_owned(),
         online_nodes,
+        formats,
         published,
         excluded,
     }))

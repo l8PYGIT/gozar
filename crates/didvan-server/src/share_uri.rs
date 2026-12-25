@@ -183,7 +183,7 @@ fn detect_security(tls: &Value) -> &'static str {
     }
 }
 
-fn normalized_uri_network(tr: &Value) -> &'static str {
+pub(crate) fn normalized_uri_network(tr: &Value) -> &'static str {
     match json_str(tr, "type")
         .unwrap_or("tcp")
         .to_ascii_lowercase()
@@ -841,7 +841,7 @@ pub fn render_subscription<'a>(
                     "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2" | "tuic" => {
                         let mut label = name.to_owned();
                         let mut suffix = 1;
-                        while proxy_names.contains(&label) {
+                        while matches!(label.as_str(),"Auto"|"Didvan"|"DIRECT"|"REJECT") || proxy_names.contains(&label) {
                             suffix += 1;
                             label = format!("{name} · {suffix}");
                         }
@@ -1353,7 +1353,7 @@ pub fn render_subscription<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chrono::Utc;
     use uuid::Uuid;
 
@@ -1375,7 +1375,7 @@ mod tests {
         }
     }
 
-    fn base_inbound(protocol: &str, port: u16) -> InboundRecord {
+    pub(crate) fn base_inbound(protocol: &str, port: u16) -> InboundRecord {
         let now = Utc::now();
         InboundRecord {
             id: Uuid::new_v4(),

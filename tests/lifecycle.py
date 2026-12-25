@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 
 import requests
 
+ui_lab = Path(__file__).resolve().with_name("resilience_ui.cjs")
 bin_dir, core = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
 if socket.if_nameindex() != [(1, "lo")]:
     raise SystemExit(
@@ -262,6 +263,13 @@ def weighted(req, ib):
     print("PASS mixed node and inbound rates, free cap, prospective subscription override")
 
 
+def publish(ib, node=None, address=None):
+    catalog=call("/hosts")
+    profile=dict(remark=ib["tag"],addresses=[address or ib.get("share_host_override") or "127.0.0.1"],node_id=node)
+    catalog["hosts"].append(dict(id=str(uuid.uuid4()),inbound_id=ib["id"],profile=profile))
+    return call("/hosts",catalog,method="PUT")
+
+
 def run():
     socketserver.ThreadingTCPServer.request_queue_size = 64
     echo = socketserver.ThreadingTCPServer(("127.0.0.1", 18787), Echo)
@@ -279,7 +287,7 @@ def run():
         DIDVAN_ZURVAN_BIN=core,
         DIDVAN_ZURVAN_TOKEN=core_token,
         THEHOLE_LEDGER="local.ledger",
-        GOZAR_LEASE_SECONDS="60" if duration else "18",
+        GOZAR_LEASE_SECONDS="60" if duration or os.getenv("GOZAR_FAILOVER") == "1" else "18",
         GOZAR_EDGE_LEASE_SECONDS=os.getenv("GOZAR_EDGE_LEASE_SECONDS", "18"),
     )
     wait_for(lambda: s.get("http://127.0.0.1:9090/health", timeout=1).ok)
@@ -305,6 +313,7 @@ def run():
         },
         201,
     )
+    publish(ib,next(n["id"] for n in call("/nodes") if n["is_local"]))
     denied(ib["id"])
     call(
         "/inbounds",
@@ -321,8 +330,15 @@ def run():
         "inbound_ids": [ib["id"]],
     }
     call("/users", dict(req, inbound_ids=[]), 400)
+    if os.getenv("GOZAR_UI") == "1":
+        subprocess.run(["node", str(ui_lab)], env=dict(os.environ, LAB_PASSWORD=password), check=True)
+        return
+    if os.getenv("GOZAR_RESILIENCE") == "1":
+        import resilience_lab
+        return resilience_lab.run(panel,master,password,core_token,bin_dir,core,base,s,call,start,wait_for,req,connect)
     if os.getenv("GOZAR_FAILOVER") == "1":
         other = call("/inbounds", dict(ib, tag="backup", port=12346), 201)
+        publish(other)
         peer = call("/users", dict(req, inbound_ids=[ib["id"], other["id"]]), 201)
         url = base + "/sub/" + peer["sub_token"] + "?format="
         profile = s.get(url + "singbox", timeout=5).json()
@@ -335,6 +351,8 @@ def run():
         Path("client.toml").write_text(native)
         subprocess.run([core, "check", "-c", "client.toml"], check=True)
         print("PASS multi-route profiles and TheHole client parser")
+        import resilience_lab
+        resilience_lab.handoff(panel, call, url, core, start, wait_for, exact)
         return
     if os.getenv("GOZAR_WEIGHTED") == "1":
         return weighted(req, ib)
@@ -360,6 +378,7 @@ def run():
             soak,
             core_token,
             bin_dir,
+            publish,
         )
     if duration and not remote_soak:
         trial = call("/users", dict(req, traffic_limit_bytes=0), 201)
@@ -612,6 +631,7 @@ def check_ipv6(ib, req):
             ),
             201,
         )
+        publish(ib6)
         u = call("/users", dict(req, username="v6user", inbound_ids=[ib6["id"]]), 201)
         uid = u["id"]
         sub = base + "/sub/" + u["sub_token"]
@@ -813,6 +833,7 @@ def remote(req, local_only):
     assert requests.get(api + "/users", headers=edge_headers).status_code == 403
     call("/nodes/" + edge_id + "/inbounds", req["inbound_ids"], 204, "PUT")
     local = next(n["id"] for n in call("/nodes") if n["is_local"])
+    publish(next(i for i in call("/inbounds") if i["id"]==req["inbound_ids"][0]),edge_id,"192.0.2.1")
     peer = call(
         "/users", dict(req, username="edgepeer", node_ids=[local, edge_id]), 201
     )

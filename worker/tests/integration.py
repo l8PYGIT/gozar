@@ -313,7 +313,7 @@ def run():
             "type": "worker-ws"
         }
         assert exposed[0]["tls_json"] == "{}" and exposed[0]["settings_json"] == "{}"
-        call(
+        ordinary = call(
             "/inbounds",
             {
                 "tag": "ordinary",
@@ -328,6 +328,14 @@ def run():
                 "allow_all_users": True,
             },
         )
+        catalog = session.get(api + "/hosts", timeout=5).json()
+        for ib in (inbound, ordinary):
+            catalog["hosts"].append({
+                "id": str(uuid.uuid4()),
+                "inbound_id": ib["id"],
+                "profile": {"remark": ib["tag"], "addresses": [edge]},
+            })
+        session.put(api + "/hosts", json=catalog, timeout=5).raise_for_status()
         sub = "http://127.0.0.1:8888/sub/" + user["sub_token"] + "?format=raw"
         links = session.get(sub, timeout=5).text.strip().splitlines()
         assert len(links) == 1

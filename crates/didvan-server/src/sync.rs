@@ -95,7 +95,7 @@ pub fn managed() -> bool {
         || didvan_zurvan::external_core()
 }
 
-async fn node_inbounds(
+pub(crate) async fn node_inbounds(
     state: &AppState,
     node: Uuid,
     local: Uuid,

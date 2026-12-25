@@ -1,6 +1,14 @@
 import { apiFetch, type InboundRecord } from "./api";
 
+export type Coverage = {format:string;count:number;excluded:string[];pair:string[]|null};
 export type Profile = {
+  node_id?:string|null;
+  machine?:string;
+  uplink?:string;
+  dns_provider?: string;
+  certificate?: string;
+  certificate_expires?: number | null;
+  dependencies?:string[];
   remark: string;
   addresses: string[];
   port: number | null;
@@ -51,6 +59,7 @@ export type HostPreviewResponse = {
   username: string;
   effective_status: string;
   online_nodes: number;
+  formats: Coverage[];
   published: PreviewPublishedItem[];
   excluded: PreviewExcludedItem[];
 };

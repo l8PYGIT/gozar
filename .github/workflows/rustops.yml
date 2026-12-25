@@ -46,7 +46,7 @@ jobs:
           docker network create --internal pair
           export DIDVAN_MASTER_KEY=$(openssl rand -hex 32)
           export DIDVAN_INIT_USERNAME=admin DIDVAN_INIT_PASSWORD=$(openssl rand -hex 20)
-          docker run -d --name thehole --network pair -e DIDVAN_ZURVAN_TOKEN -e THEHOLE_STACK_API=1 -e THEHOLE_LEDGER=/data/core.ledger -v ledger:/data ghcr.io/l8pygit/thehole:57eb7dd9576d398f04dc125c3babfed18e556121
+          docker run -d --name thehole --network pair -e DIDVAN_ZURVAN_TOKEN -e THEHOLE_STACK_API=1 -e THEHOLE_LEDGER=/data/core.ledger -v ledger:/data ghcr.io/l8pygit/thehole:72b336c686c64665ab2d5b9ffb072069af848a83
           docker run -d --name gozar --network pair -v panel:/data -e DIDVAN_DATABASE_URL=sqlite:///data/didvan.db -e DIDVAN_ZURVAN_API=http://thehole:9090 -e GOZAR_EXTERNAL_CORE=1 -e GOZAR_HA_STANDBY=1 -e DIDVAN_MASTER_KEY -e DIDVAN_ZURVAN_TOKEN -e DIDVAN_INIT_USERNAME -e DIDVAN_INIT_PASSWORD ghcr.io/l8pygit/gozar:rustops
           docker exec gozar test -x /usr/local/bin/edge.sh
           docker exec gozar test -x /usr/local/bin/thehole-reality

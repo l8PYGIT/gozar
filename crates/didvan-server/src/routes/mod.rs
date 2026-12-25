@@ -1,3 +1,5 @@
+mod payload;
+mod resilience;
 mod templates;
 mod management;
 mod cores;
@@ -171,6 +173,10 @@ pub fn api_router() -> Router<AppState> {
         .route("/workers", get(workers::list).post(workers::create))
         .route("/workers/connection", put(workers::connect))
         .route("/workers/{id}", post(workers::manage).delete(workers::remove))
+        .route("/hosts/review",post(resilience::review))
+        .route("/hosts/stage",post(resilience::stage).put(resilience::finish))
+        .route("/traffic/resilience",get(resilience::summary))
+        .route("/probe/routes",get(resilience::plan).post(resilience::report))
         .route("/hosts", get(hosts::list).put(hosts::save))
         .route("/hosts/preview/{user_id}", get(hosts::preview))
         .route("/hosts/{node}/{inbound}", put(hosts::replace))

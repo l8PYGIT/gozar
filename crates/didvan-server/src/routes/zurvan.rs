@@ -664,3 +664,53 @@ pub async fn refresh_geofiles(
         errors,
     }))
 }
+
+pub fn watch_core(state: AppState) {
+    use didvan_shared::SupervisorState;
+    use std::time::{Duration, Instant};
+    if didvan_zurvan::external_core() {return;}
+    tokio::spawn(async move {
+        let mut attempts = 0;
+        let mut next = Instant::now();
+        let mut running = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let info = state.zurvan.supervisor.snapshot().await;
+            match info.state {
+                SupervisorState::Running => {
+                    let since = running.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(120) && state.zurvan.api.health().await.is_ok() {
+                        attempts = 0;
+                        next = Instant::now();
+                    }
+                    continue;
+                }
+                SupervisorState::Crashed => running = None,
+                _ => { running=None; attempts=0; next=Instant::now(); continue; }
+            }
+            if attempts >= 5 || Instant::now() < next { continue; }
+            let _guard = state.config_lock.lock().await;
+            if state.zurvan.supervisor.snapshot().await.state != SupervisorState::Crashed { continue; }
+            if let Ok(id) = state.db.ensure_local_node().await { state.applied.remove(&id); }
+            if std::env::var("GOZAR_REQUIRE_RECOVERY_PROBE").as_deref()==Ok("1")
+                && let Ok(mut gate)=state.recovery_probe.lock() {
+                *gate=Some(uuid::Uuid::new_v4());
+            }
+            if let Ok(mut exit) = state.last_exit.lock() {
+                *exit=info.last_error.as_deref().map(|s|s.split_once(": ").map_or(s,|v|v.0).chars().take(100).collect());
+            }
+            let result = async {
+                ensure_config_exists(&state).await?;
+                state.zurvan.supervisor.restart().await.map_err(ApiError::Internal)?;
+                wait_until_ready(&state).await
+            }.await;
+            attempts+=1;
+            next=Instant::now()+Duration::from_secs(5 << (attempts-1));
+            if let Err(err)=result {
+                tracing::warn!(%err,"core recovery failed");
+            }
+            state.events.publish_alert(AlertSeverity::Warning,"Core recovery",
+                format!("Restart attempt {attempts}/5. Verify the data path before restoring service."));
+        }
+    });
+}

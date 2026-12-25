@@ -81,24 +81,24 @@ pub async fn list_backups(
     Ok(Json(state.db.list_backup_snapshots().await?))
 }
 
-pub async fn create_backup(
-    State(state): State<AppState>,
-    auth: AuthContext,
-) -> Result<(StatusCode, Json<CreateBackupResponse>), ApiError> {
-    auth.require_role(AdminRole::SuperAdmin)?;
-    let inbounds = state.db.list_inbounds().await?;
-    let outbounds = state.db.list_outbounds().await?;
-    let rules = state.db.list_routing_rules().await?;
-    let users = state.db.list_users().await?;
-    let nodes = state.db.list_nodes().await?;
-    let hosts = state.db.host_catalog().await?;
-    let presets = state.db.list_plan_presets().await?;
-    let inbound_groups = state.db.list_inbound_groups().await?;
-    let core_profiles = state.db.cores().await?;
-    let access_profiles = state.db.access_profiles().await?;
-    let client_templates = super::templates::read(&state).await.unwrap_or_default();
-    let local_excluded_inbounds = state.db.local_excluded_inbounds().await?;
-    let sub_settings = super::subscriptions::load_sub_settings(&state).await;
+async fn backup_bundle(db: &Database) -> Result<Value, ApiError> {
+    let inbounds = db.list_inbounds().await?;
+    let outbounds = db.list_outbounds().await?;
+    let rules = db.list_routing_rules().await?;
+    let users = db.list_users().await?;
+    let nodes = db.list_nodes().await?;
+    let hosts = db.host_catalog().await?;
+    let presets = db.list_plan_presets().await?;
+    let inbound_groups = db.list_inbound_groups().await?;
+    let core_profiles = db.cores().await?;
+    let access_profiles = db.access_profiles().await?;
+    let client_templates = serde_json::from_str::<Vec<super::templates::Template>>(
+        db.get_setting("client_templates").await?.as_deref().unwrap_or("[]")
+    ).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let local_excluded_inbounds = db.local_excluded_inbounds().await?;
+    let sub_settings = serde_json::from_str::<super::subscriptions::SubSettings>(
+        db.get_setting("sub_settings").await?.as_deref().unwrap_or("{}")
+    ).map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let bundle = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -117,6 +117,15 @@ pub async fn create_backup(
         "local_excluded_inbounds": local_excluded_inbounds,
         "sub_settings": sub_settings,
     });
+    Ok(bundle)
+}
+
+pub async fn create_backup(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<(StatusCode, Json<CreateBackupResponse>), ApiError> {
+    auth.require_role(AdminRole::SuperAdmin)?;
+    let bundle = backup_bundle(&state.db).await?;
     let plain = serde_json::to_string(&bundle).map_err(|e| ApiError::Internal(e.to_string()))?;
     let encrypted_payload = state
         .vault
@@ -966,6 +975,9 @@ pub async fn restore_backup(
             if let Some(old) = host.legacy_node_id {
                 host.legacy_node_id = Some(remap.get(&old.to_string()).copied().unwrap_or_else(Uuid::nil));
             }
+            if let Some(old) = host.profile.node_id {
+                host.profile.node_id = Some(remap.get(&old.to_string()).copied().unwrap_or_else(Uuid::nil));
+            }
             current.hosts.push(host);
         }
         if !state.db.save_catalog(&current).await? {
@@ -1150,25 +1162,7 @@ async fn run_scheduled_backup(
     vault: &SecretVault,
     sched: &BackupScheduleView,
 ) -> Result<(), String> {
-    let inbounds = db.list_inbounds().await.map_err(|e| e.to_string())?;
-    let outbounds = db.list_outbounds().await.map_err(|e| e.to_string())?;
-    let rules = db.list_routing_rules().await.map_err(|e| e.to_string())?;
-    let users = db.list_users().await.map_err(|e| e.to_string())?;
-    let nodes = db.list_nodes().await.map_err(|e| e.to_string())?;
-    let hosts = db.host_catalog().await.map_err(|e| e.to_string())?;
-    let presets = db.list_plan_presets().await.map_err(|e| e.to_string())?;
-
-    let bundle = json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "exported_at": Utc::now().to_rfc3339(),
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "routing_rules": rules,
-        "users": users,
-        "nodes": nodes,
-        "hosts": hosts,
-        "presets": presets,
-    });
+    let bundle = backup_bundle(db).await.map_err(|e|e.to_string())?;
     let plain = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     let encrypted = vault.encrypt(&plain).map_err(|e| e.to_string())?;
     let sha256 = password::sha256_hex(&encrypted);
@@ -1287,4 +1281,26 @@ pub fn spawn_tls_renewal_task(events: crate::telemetry::EventBus) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scheduled_and_manual_bundle_preserves_client_settings() -> Result<(), ApiError> {
+        let db = Database::connect("sqlite::memory:").await?;
+        let templates = json!([{"id":Uuid::new_v4(),"name":"primary","format":"raw",
+            "label":"test","interval":6,"shuffle":false,"port":10808}]);
+        db.set_setting("client_templates", &templates.to_string()).await?;
+        db.set_setting("sub_settings", r#"{"profile_title":"example"}"#).await?;
+        let bundle = backup_bundle(&db).await?;
+        assert_eq!(bundle["client_templates"], templates);
+        assert_eq!(bundle["sub_settings"]["profile_title"], "example");
+        for key in ["inbound_groups", "local_excluded_inbounds", "core_profiles", "access_profiles"] {
+            assert!(bundle[key].is_array());
+        }
+        assert!(bundle["hosts"]["hosts"].is_array());
+        Ok(())
+    }
 }

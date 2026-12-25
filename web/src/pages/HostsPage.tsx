@@ -1,3 +1,4 @@
+import { ReviewHosts,CoverageList } from "@/components/route-health";
 import { Dialog } from "@base-ui/react/dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -134,6 +135,8 @@ function HostEditorDialog({
   const { locale } = useI18n();
   const fa = locale === "fa";
   const [host, setHost] = useState(initial);
+  const nodes=useQuery({queryKey:["nodes"],queryFn:opsApi.listNodes});
+  const [deps,setDeps]=useState(initial.profile.dependencies?.join(", ")??"");
   const [tab, setTab] = useState<"basic" | "security" | "status">("basic");
   const p = host.profile;
   const patch = (part: Partial<Profile>) =>
@@ -179,6 +182,7 @@ function HostEditorDialog({
       profile: {
         ...p,
         remark: p.remark.trim(),
+        dependencies:splitValues(deps),
         addresses: splitValues(addresses),
         download_addresses: split ? splitValues(downloadAddresses) : [],
         download_sni: split ? (p.download_sni ?? "").trim() : "",
@@ -328,6 +332,22 @@ function HostEditorDialog({
                     ))}
                   </div>
 
+                  <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                    <label className="space-y-2">{fa?"گره سرویس":"Serving Node"}
+                      <AppSelect value={host.legacy_node_id??p.node_id??"any"} disabled={!!host.legacy_node_id}
+                        onValueChange={v=>patch({node_id:v==="any"?null:v})}
+                        options={[{value:"any",label:fa?"هر گره مجاز":"Any Eligible Node"},...(nodes.data??[]).map(n=>({value:n.id,label:n.name}))]}/>
+                    </label>
+                    <label className="space-y-2">{fa?"شناسه میزبان فیزیکی":"Physical Host ID"}<Input dir="ltr" value={p.machine??""} onChange={e=>patch({machine:e.target.value})}/></label>
+                    <label className="space-y-2">{fa?"شبکه بالادست":"Upstream Network"}<Input dir="ltr" value={p.uplink??""} onChange={e=>patch({uplink:e.target.value})}/></label>
+                    <label className="space-y-2">{fa?"ارائه‌دهنده DNS":"DNS Provider"}<Input dir="ltr" value={p.dns_provider??""} onChange={e=>patch({dns_provider:e.target.value})}/></label>
+                    <label className="space-y-2">{fa?"شناسه گواهی":"Certificate ID"}<Input dir="ltr" value={p.certificate??""} onChange={e=>patch({certificate:e.target.value})}/></label>
+                    <label className="space-y-2">{fa?"انقضای گواهی به وقت UTC":"Certificate Expiry (UTC)"}
+                      <Input dir="ltr" type="datetime-local" value={p.certificate_expires?new Date(p.certificate_expires*1000).toISOString().slice(0,16):""} onChange={e=>patch({certificate_expires:e.target.value?Math.floor(Date.parse(e.target.value+"Z")/1000):null})}/>
+                      {p.certificate_expires&&p.certificate_expires*1000<Date.now()+604800000?<span className="text-[#F08700]">{fa?"اعتبار گواهی را بررسی کنید":"Check Certificate Expiry"}</span>:null}
+                    </label>
+                    <label className="space-y-2">{fa?"وابستگی‌های مشترک":"Shared Dependencies"}<Input dir="ltr" value={deps} placeholder="dns-a, ca-b" onChange={e=>setDeps(e.target.value)}/></label>
+                  </div>
                   <div className="grid gap-3.5 sm:grid-cols-[1fr_8rem]">
                     <label className="space-y-1.5">
                       <span className="text-xs font-medium text-[#FDFDFD]/85">
@@ -839,6 +859,7 @@ function HostPreviewDrawer({
 
           <InlineAlert message={preview.error?.message ?? usersQuery.error?.message ?? null} />
 
+          {preview.data?.formats && <CoverageList rows={preview.data.formats}/>}
           {preview.data && (
             <div className="space-y-4 text-xs">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#161616] p-3 border border-[#6E6E6E]/25">
@@ -979,7 +1000,11 @@ export function HostsPage() {
   const activeCount = hosts.filter((h) => !h.profile.disabled && Boolean(inbound(h))).length;
   const missingCount = hosts.filter((h) => !inbound(h)).length;
 
-  const save = async (next: Host[], source = catalog.data) => {
+  const [review,setReview]=useState<Catalog|null>(null);
+  const save=async(next:Host[],source=catalog.data)=>{
+    if(source&&!busy)setReview({...source,hosts:next});
+  };
+  const publish = async (next: Host[], source = catalog.data) => {
     if (!source || busy) return;
     setBusy(true);
     setError(null);
@@ -989,12 +1014,14 @@ export function HostsPage() {
         body: JSON.stringify({ ...source, hosts: next }),
       });
       cache.setQueryData(hostQuery.queryKey, result);
+      await cache.invalidateQueries({queryKey:["host-preview"]});
       setDraft(null);
       setSelected([]);
       toast.success(fa ? "تغییرات هاست ذخیره شد" : "Host catalog saved");
     } catch (err) {
       setError(String(err));
       await catalog.refetch();
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -1485,6 +1512,7 @@ export function HostsPage() {
         />
       )}
 
+      {review&&<ReviewHosts catalog={review} close={()=>setReview(null)} completed={()=>{setReview(null);setDraft(null);setSelected([]);}} save={()=>publish(review.hosts,review)}/>}
       <HostPreviewDrawer open={previewOpen} onOpenChange={setPreviewOpen} fa={fa} />
     </motion.div>
   );
