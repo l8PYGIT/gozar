@@ -9,7 +9,7 @@ use didvan_zurvan::ZurvanBridge;
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 
-async fn test_app() -> axum::Router {
+async fn test_app_with_state() -> (axum::Router, AppState) {
     let db = Database::connect("sqlite::memory:").await.ok();
     assert!(db.is_some());
     let Some(db) = db else {
@@ -69,7 +69,11 @@ async fn test_app() -> axum::Router {
         Vec::new(),
         false,
     );
-    build_router(state)
+    (build_router(state.clone()), state)
+}
+
+async fn test_app() -> axum::Router {
+    test_app_with_state().await.0
 }
 
 #[tokio::test]
@@ -1482,5 +1486,749 @@ async fn local_node_assignment_split_ip_hosts_and_sub_branding()
     assert!(raw_body.trim().ends_with("#ExactLabelOnly"), "{raw_body}");
     assert!(!raw_body.contains("splituser"), "{raw_body}");
     assert!(!raw_body.contains("Hidden"), "{raw_body}");
+    Ok(())
+}
+
+async fn authed_json(
+    app: &axum::Router,
+    cookie: &str,
+    csrf: &str,
+    method: Method,
+    path: &str,
+    data: serde_json::Value,
+    expected: StatusCode,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1/{path}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .header("x-csrf-token", csrf);
+    if data.is_null() {
+        req = req.header(header::ACCEPT, "application/json");
+    }
+    let body = if data.is_null() {
+        Body::empty()
+    } else {
+        Body::from(data.to_string())
+    };
+    let resp = app.clone().oneshot(req.body(body)?).await?;
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
+    assert_eq!(
+        status,
+        expected,
+        "{path}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    Ok(if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    })
+}
+
+async fn seed_open_inbound(
+    app: &axum::Router,
+    cookie: &str,
+    csrf: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let ib = authed_json(
+        app,
+        cookie,
+        csrf,
+        Method::POST,
+        "inbounds",
+        serde_json::json!({
+            "tag": format!("ib-{}", uuid::Uuid::new_v4().simple()),
+            "remark": "Test Open Inbound",
+            "protocol": "vless",
+            "listen": "0.0.0.0",
+            "port": 443,
+            "sniff_enabled": true,
+            "is_enabled": true,
+            "allow_all_users": true,
+            "settings_json": "{}",
+            "tls_json": "{\"security\":\"none\",\"enabled\":false}",
+            "transport_json": "{\"type\":\"tcp\"}"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    Ok(ib["id"].as_str().ok_or("missing ib id")?.to_owned())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn user_note_and_node_allowed_ips_backup_restore_roundtrip()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, _) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let _ib_id = seed_open_inbound(&app, &cookie, &login.csrf_token).await?;
+    let user = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "users",
+        json!({
+            "username": "noted_client",
+            "traffic_limit_gb": 20,
+            "expire_days": 15,
+            "ip_limit": 2,
+            "reset_strategy": "no_reset",
+            "note": "VIP customer\nInvoice #42"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(user["note"], "VIP customer\nInvoice #42");
+    let expected_expire = user["expire_at"].as_str().ok_or("missing expire_at")?.to_owned();
+
+    let node = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "nodes",
+        json!({
+            "name": "pinned-edge",
+            "address": "198.51.100.10",
+            "api_port": 9090,
+            "tags": ["EU"],
+            "country_code": "DE",
+            "lat": 50.11,
+            "lon": 8.68,
+            "allowed_ips": ["198.51.100.10", "203.0.113.0/24", "198.51.100.10"]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(
+        node["allowed_ips"],
+        json!(["198.51.100.10", "203.0.113.0/24"])
+    );
+
+    let backup = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "system/backups",
+        Value::Null,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let encrypted = backup["encrypted_payload"]
+        .as_str()
+        .ok_or("missing encrypted_payload")?
+        .to_owned();
+
+    let r_node_id = node["id"].as_str().ok_or("missing node id")?;
+    let r_user_id = user["id"].as_str().ok_or("missing user id")?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::DELETE,
+        &format!("nodes/{r_node_id}"),
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::DELETE,
+        &format!("subscriptions/{r_user_id}"),
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "system/backups/restore",
+        json!({ "encrypted_payload": encrypted }),
+        StatusCode::OK,
+    )
+    .await?;
+    let users = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        "users",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let restored_user = users
+        .as_array()
+        .and_then(|arr| arr.iter().find(|u| u["username"] == "noted_client"))
+        .ok_or("restored user missing")?;
+    assert_eq!(restored_user["note"], "VIP customer\nInvoice #42");
+    assert_eq!(restored_user["expire_at"], expected_expire);
+
+    let nodes = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        "nodes",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let restored_node = nodes
+        .as_array()
+        .and_then(|arr| arr.iter().find(|n| n["name"] == "pinned-edge"))
+        .ok_or("restored node missing")?;
+    assert_eq!(
+        restored_node["allowed_ips"],
+        json!(["198.51.100.10", "203.0.113.0/24"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_traffic_history_ranges_and_pruning() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, state) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let _ib_id = seed_open_inbound(&app, &cookie, &login.csrf_token).await?;
+    let user = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "users",
+        json!({
+            "username": "hist_user",
+            "traffic_limit_gb": 50,
+            "ip_limit": 1,
+            "reset_strategy": "no_reset"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let uid = uuid::Uuid::parse_str(user["id"].as_str().ok_or("missing id")?)?;
+    let stale_hour = chrono::Utc::now().timestamp().div_euclid(3600) - 900;
+    sqlx::query(
+        "INSERT INTO user_traffic_history (user_id, bucket_hour, bytes_up, bytes_down) VALUES (?1, ?2, 111, 222)",
+    )
+    .bind(uid.to_string())
+    .bind(stale_hour)
+    .execute(state.db.pool())
+    .await?;
+
+    let snap = didvan_shared::TrafficSnapshot {
+        runtime_id: uuid::Uuid::new_v4(),
+        durable: false,
+        applied_lease: None,
+        raw_users: None,
+        users: vec![didvan_shared::AgentTrafficDelta {
+            name: "hist_user".to_owned(),
+            bytes_up: 1024,
+            bytes_down: 4096,
+            unsettled: 0,
+        }],
+        inbounds: vec![],
+    };
+    let _ = state.db.apply_snapshot_detailed(None, &snap).await?;
+
+    let stale_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_traffic_history WHERE user_id = ?1 AND bucket_hour = ?2",
+    )
+    .bind(uid.to_string())
+    .bind(stale_hour)
+    .fetch_one(state.db.pool())
+    .await?;
+    assert_eq!(stale_left, 0);
+
+    for (range, expected_len) in [("24h", 24usize), ("7d", 7), ("30d", 30)] {
+        let pts = authed_json(
+            &app,
+            &cookie,
+            &login.csrf_token,
+            Method::GET,
+            &format!("users/{uid}/traffic?range={range}"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await?;
+        let arr = pts.as_array().ok_or("expected array")?;
+        assert_eq!(arr.len(), expected_len, "range={range}");
+        let up_sum: i64 = arr.iter().filter_map(|p| p["bytes_up"].as_i64()).sum();
+        let down_sum: i64 = arr.iter().filter_map(|p| p["bytes_down"].as_i64()).sum();
+        assert_eq!(up_sum, 1024);
+        assert_eq!(down_sum, 4096);
+    }
+
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        &format!("users/{uid}/traffic?range=99d"),
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn node_ip_pinning_audit_log_and_agent_key_rotation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, state) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let pinned = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "nodes",
+        json!({
+            "name": "edge-pinned",
+            "address": "198.51.100.5",
+            "api_port": 9090,
+            "tags": [],
+            "country_code": "FI",
+            "lat": 60.17,
+            "lon": 24.94,
+            "allowed_ips": ["198.51.100.0/24"]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let pinned_id = pinned["id"].as_str().ok_or("missing pinned id")?;
+
+    let open_node = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "nodes",
+        json!({
+            "name": "edge-open",
+            "address": "203.0.113.5",
+            "api_port": 9090,
+            "tags": [],
+            "country_code": "NL",
+            "lat": 52.37,
+            "lon": 4.89,
+            "allowed_ips": []
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let open_id = open_node["id"].as_str().ok_or("missing open id")?;
+
+    let key1 = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        &format!("nodes/{pinned_id}/agent-key/rotate"),
+        Value::Null,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let tok1 = key1["raw_token"].as_str().ok_or("missing tok1")?.to_owned();
+
+    let key2 = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        &format!("nodes/{pinned_id}/agent-key/rotate"),
+        Value::Null,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let tok2 = key2["raw_token"].as_str().ok_or("missing tok2")?.to_owned();
+    assert_ne!(tok1, tok2);
+
+    let ledger = uuid::Uuid::new_v4();
+    let prev = uuid::Uuid::nil();
+    let sync_uri = format!("/api/v1/agent/sync?previous_lease={prev}&ledger={ledger}");
+
+    let old_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&sync_uri)
+                .header("x-api-key", &tok1)
+                .header("x-forwarded-for", "198.51.100.42")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(old_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let blocked_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&sync_uri)
+                .header("x-api-key", &tok2)
+                .header("x-forwarded-for", "203.0.113.9")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(blocked_resp.status(), StatusCode::FORBIDDEN);
+
+    let allowed_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&sync_uri)
+                .header("x-api-key", &tok2)
+                .header("x-forwarded-for", "198.51.100.42")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(!matches!(
+        allowed_resp.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    let open_key = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        &format!("nodes/{open_id}/agent-key/rotate"),
+        Value::Null,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let open_tok = open_key["raw_token"].as_str().ok_or("missing open tok")?;
+    let open_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&sync_uri)
+                .header("x-api-key", open_tok)
+                .header("x-forwarded-for", "203.0.113.9")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(!matches!(
+        open_resp.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+
+    let rejected_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'agent.ip_rejected' AND target_id = ?1",
+    )
+    .bind(pinned_id)
+    .fetch_one(state.db.pool())
+    .await?;
+    assert_eq!(rejected_count, 1);
+    let rotated_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'node.agent_key_rotated' AND target_id = ?1",
+    )
+    .bind(pinned_id)
+    .fetch_one(state.db.pool())
+    .await?;
+    assert_eq!(rotated_count, 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn host_mux_fragment_and_multiformat_preview_debugger()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, _) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let ib = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "inbounds",
+        json!({
+            "tag": "vless-tls-main",
+            "remark": "VLESS TLS Main",
+            "protocol": "vless",
+            "listen": "0.0.0.0",
+            "port": 443,
+            "sniff_enabled": true,
+            "is_enabled": true,
+            "allow_all_users": true,
+            "settings_json": "{}",
+            "tls_json": "{\"security\":\"tls\",\"enabled\":true,\"server_names\":[\"sni.example.com\"]}",
+            "transport_json": "{\"type\":\"ws\",\"path\":\"/ws\"}"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let ib_id = ib["id"].as_str().ok_or("missing ib id")?;
+    let user = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "users",
+        json!({
+            "username": "mux_user",
+            "traffic_limit_gb": 10,
+            "ip_limit": 0,
+            "reset_strategy": "no_reset",
+            "inbound_ids": [ib_id]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let uid = user["id"].as_str().ok_or("missing user id")?;
+    let catalog = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        "hosts",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::PUT,
+        "hosts",
+        json!({
+            "version": catalog["version"],
+            "hosts": [{
+                "id": uuid::Uuid::new_v4(),
+                "inbound_id": ib_id,
+                "legacy_node_id": null,
+                "profile": {
+                    "remark": "MuxFrag · {USERNAME}",
+                    "addresses": ["198.51.100.20"],
+                    "port": 8443,
+                    "mux_enabled": true,
+                    "mux_concurrency": 16,
+                    "fragment_packets": "tlshello",
+                    "fragment_length": "50-100",
+                    "fragment_interval": "10-20"
+                }
+            }]
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::PUT,
+        "subscriptions/settings",
+        json!({
+            "profile_title": "Gozar Debug",
+            "support_url": "https://t.me/debug_support",
+            "profile_web_page_url": "https://debug.example",
+            "announce": "Maintenance Friday",
+            "update_interval_hours": 4,
+            "shuffle_configs": false
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let xray_prev = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        &format!("hosts/preview/{uid}?format=xray"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(xray_prev["selected_format"], "xray");
+    assert_eq!(xray_prev["response_headers"]["support-url"], "https://t.me/debug_support");
+    assert_eq!(xray_prev["response_headers"]["profile-update-interval"], "4");
+    assert!(
+        xray_prev["response_headers"]["profile-title"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("base64:"))
+    );
+    assert!(
+        xray_prev["response_headers"]["announce"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("base64:"))
+    );
+    let xray_doc: Value = serde_json::from_str(
+        xray_prev["rendered_payload"].as_str().ok_or("missing xray payload")?,
+    )?;
+    assert_eq!(xray_doc["outbounds"][0]["mux"]["enabled"], true);
+    assert_eq!(xray_doc["outbounds"][0]["mux"]["concurrency"], 16);
+    assert_eq!(
+        xray_doc["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
+        "fragment"
+    );
+    assert_eq!(
+        xray_doc["outbounds"][1]["settings"]["fragment"]["packets"],
+        "tlshello"
+    );
+    assert_eq!(
+        xray_doc["outbounds"][1]["settings"]["fragment"]["length"],
+        "50-100"
+    );
+
+    let sb_prev = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        &format!("hosts/preview/{uid}?format=singbox"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let sb_doc: Value = serde_json::from_str(
+        sb_prev["rendered_payload"].as_str().ok_or("missing singbox payload")?,
+    )?;
+    assert_eq!(sb_doc["outbounds"][0]["tls"]["fragment"], true);
+    assert_eq!(sb_doc["outbounds"][0]["multiplex"]["enabled"], true);
+    assert_eq!(sb_doc["outbounds"][0]["multiplex"]["max_streams"], 16);
+
+    let raw_prev = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        &format!("hosts/preview/{uid}?format=raw"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        raw_prev["rendered_payload"]
+            .as_str()
+            .is_some_and(|s| s.contains("fragment=50-100%2C10-20%2Ctlshello"))
+    );
+
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::GET,
+        &format!("hosts/preview/{uid}?format=nope"),
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_portal_sub_settings_hwid_and_failed_login_alert_cooldown()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, state) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let _ib_id = seed_open_inbound(&app, &cookie, &login.csrf_token).await?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::PUT,
+        "subscriptions/settings",
+        json!({
+            "profile_title": "Brand Portal",
+            "support_url": "https://t.me/brand_support",
+            "profile_web_page_url": "https://brand.example",
+            "announce": "Welcome notice",
+            "update_interval_hours": 12,
+            "shuffle_configs": false
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    let user = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::POST,
+        "users",
+        json!({
+            "username": "hwid_portal",
+            "traffic_limit_gb": 5,
+            "ip_limit": 2,
+            "reset_strategy": "no_reset"
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let uid = user["id"].as_str().ok_or("missing uid")?;
+    let token = user["sub_token"].as_str().ok_or("missing token")?;
+    let _ = authed_json(
+        &app,
+        &cookie,
+        &login.csrf_token,
+        Method::PUT,
+        &format!("subscriptions/{uid}/activity"),
+        json!({ "limit": 2 }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let portal_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/public/sub/{token}"))
+                .header(header::HOST, "brand.example")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(portal_resp.status(), StatusCode::OK);
+    let portal: Value = serde_json::from_slice(
+        &axum::body::to_bytes(portal_resp.into_body(), usize::MAX).await?,
+    )?;
+    assert_eq!(portal["profile_title"], "Brand Portal");
+    assert_eq!(portal["support_url"], "https://t.me/brand_support");
+    assert_eq!(portal["profile_web_page_url"], "https://brand.example");
+    assert_eq!(portal["announce"], "Welcome notice");
+    assert_eq!(portal["device_limit"], 2);
+    assert_eq!(portal["registered_devices"], 0);
+    assert_eq!(portal["uris"], json!([]));
+
+    let mut rx = state.events.subscribe();
+    for _ in 0..4 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", "198.51.100.77")
+                    .body(Body::from(
+                        json!({"username":"tester","password":"wrong-password"}).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let mut login_alerts = 0usize;
+    while let Ok(ev) = rx.try_recv() {
+        if let didvan_shared::WsServerEvent::Alert(a) = ev
+            && a.title == "Repeated Failed Admin Logins"
+        {
+            login_alerts += 1;
+        }
+    }
+    assert_eq!(login_alerts, 1);
     Ok(())
 }

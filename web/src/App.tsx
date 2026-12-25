@@ -12,13 +12,11 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { type ComponentType, lazy, Suspense, useEffect, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
-import { CommandPalette } from "@/components/command-palette";
 import { useTelemetry } from "@/hooks/useTelemetry";
 import { api, getBasePath, setCsrfToken, stripBasePath } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { PAGE_VARIANTS } from "@/lib/motion";
 import { AuthPage } from "@/pages/AuthPage";
-import { OverviewPage } from "@/pages/OverviewPage";
 
 const CHUNK_RELOAD_KEY = "didvan_chunk_reload_at";
 
@@ -64,6 +62,12 @@ function lazyWithReload<T extends ComponentType<any>>(
   });
 }
 
+const OverviewPage = lazyWithReload(() =>
+  import("@/pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
+const CommandPalette = lazyWithReload(() =>
+  import("@/components/command-palette").then((m) => ({ default: m.CommandPalette })),
+);
 const InboundsPage = lazyWithReload(() =>
   import("@/pages/InboundsPage").then((m) => ({ default: m.InboundsPage })),
 );
@@ -162,6 +166,17 @@ function RootLayout() {
 function AuthenticatedLayout({ pathname }: { pathname: string }) {
   const { t } = useI18n();
   const [cmdOpen, setCmdOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const { data: authStatus, isLoading, refetch } = useQuery({
     queryKey: ["auth-status"],
@@ -290,16 +305,20 @@ function AuthenticatedLayout({ pathname }: { pathname: string }) {
         <Outlet />
       </AppShell>
 
-      <CommandPalette admin={authStatus.admin}
-        open={cmdOpen}
-        onOpenChange={setCmdOpen}
-        onNavigate={navigateTo}
-        onRunKeygen={() => {
-          navigateTo("/zurvan");
-          toast.info(t("Opened Zurvan Credential Workshop"));
-        }}
-        onRestartCore={() => core.request("restart")}
-      />
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette admin={authStatus.admin}
+            open={cmdOpen}
+            onOpenChange={setCmdOpen}
+            onNavigate={navigateTo}
+            onRunKeygen={() => {
+              navigateTo("/zurvan");
+              toast.info(t("Opened Zurvan Credential Workshop"));
+            }}
+            onRestartCore={() => core.request("restart")}
+          />
+        </Suspense>
+      )}
       {core.dialog}
     </>
   );

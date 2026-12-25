@@ -1047,11 +1047,11 @@ function HostPreviewDrawer({
         <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
         <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-2xl bg-[#242424] border-s border-[#6E6E6E]/35 p-5 z-50 flex flex-col gap-4 overflow-y-auto overflow-x-hidden text-[#FDFDFD] box-border">
           <div className="flex items-center justify-between gap-2 border-b border-[#6E6E6E]/25 pb-3">
-            <div>
-              <Drawer.Title className="text-base font-semibold">
+            <div className="min-w-0">
+              <Drawer.Title className="text-base font-semibold break-words">
                 {fa ? "دیباگر چندفرمتی پیش‌نمایش اشتراک" : "Multi-Format Subscription Debugger"}
               </Drawer.Title>
-              <p className="text-xs text-[#FDFDFD]/65 mt-0.5">
+              <p className="text-xs text-[#FDFDFD]/65 mt-0.5 break-words">
                 {fa
                   ? "دقیقاً با همان موتور تولید اشتراک اجرا می‌شود؛ هدرها، خروجی نهایی و علت حذف هاست‌ها را ببینید."
                   : "Runs through the real subscription renderer showing HTTP headers, final payload, and excluded hosts."}
@@ -1670,7 +1670,9 @@ export function HostsPage() {
                     )}
                     {p.mux_enabled && (
                       <Badge tone="blue" className="font-mono">
-                        Mux{p.mux_concurrency ? ` · ${p.mux_concurrency}` : ""}
+                        <span dir="ltr">
+                          Mux{p.mux_concurrency ? ` · ${p.mux_concurrency}` : ""}
+                        </span>
                       </Badge>
                     )}
                     {hasFrag && (

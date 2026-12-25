@@ -658,8 +658,8 @@ export function PublicPortalPage({ token }: { token: string }) {
                 <div className="text-[11px] text-[#6E6E6E]">
                   {fa ? "سرورها" : "Endpoints"}
                 </div>
-                <div dir="ltr" className="text-[#FDFDFD] mt-0.5 text-start tabular-nums">
-                  {data.uris.length} / {data.online_nodes}{" "}
+                <div className="text-[#FDFDFD] mt-0.5 tabular-nums">
+                  <bdi dir="ltr">{data.uris.length} / {data.online_nodes}</bdi>{" "}
                   {fa ? "نود" : data.online_nodes === 1 ? "Node" : "Nodes"}
                 </div>
               </div>
@@ -687,7 +687,7 @@ export function PublicPortalPage({ token }: { token: string }) {
                     key={opt.key}
                     type="button"
                     onClick={() => setSelectedFormat(opt.key)}
-                    className={`relative flex-1 min-w-[54px] rounded-md px-2 py-1.5 text-xs font-medium transition-[color] duration-150 cursor-pointer border-0 bg-transparent ${
+                    className={`relative flex-1 min-w-[54px] whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium transition-[color] duration-150 cursor-pointer border-0 bg-transparent ${
                       active ? "text-[#FDFDFD]" : "text-[#6E6E6E] hover:text-[#FDFDFD]"
                     }`}
                   >

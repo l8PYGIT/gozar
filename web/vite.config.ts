@@ -25,5 +25,27 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (id.includes("monaco-editor") || id.includes("@monaco-editor")) {
+            return "vendor-monaco";
+          }
+          if (id.includes("/echarts/") || id.includes("/zrender/")) {
+            return "vendor-echarts";
+          }
+          if (id.includes("/cobe/")) {
+            return "vendor-cobe";
+          }
+          if (id.includes("country-flag")) {
+            return "vendor-country-flag";
+          }
+          if (id.includes("@xyflow")) {
+            return "vendor-xyflow";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

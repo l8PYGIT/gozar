@@ -684,10 +684,11 @@ export function NodesPage() {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Button
                       size="sm"
                       variant="ghost"
+                      className="whitespace-nowrap shrink-0"
                       disabled={probingId === n.id}
                       onClick={() => void probeOne(n.id)}
                       title={fa ? "تست تأخیر" : "Probe Latency"}
@@ -699,6 +700,7 @@ export function NodesPage() {
                       <Button
                         size="sm"
                         variant="secondary"
+                        className="whitespace-nowrap shrink-0"
                         onClick={() => {
                           setIssuedKey(null);
                           setConnectNode(n);
@@ -713,6 +715,7 @@ export function NodesPage() {
                         <Button
                           size="sm"
                           variant="secondary"
+                          className="whitespace-nowrap shrink-0"
                           disabled={open}
                           onClick={() => start(n)}
                         >

@@ -930,12 +930,12 @@ export function UsersPage() {
                     aria-label={t("users.selectAll")}
                   />
                 </th>
-                <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colClient")}</th>
-                <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colStatus")}</th>
-                <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colQuota")}</th>
-                <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colIpReset")}</th>
-                <th className="px-3 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colExpires")}</th>
-                <th className="px-3 py-2.5 text-end font-medium whitespace-nowrap">{t("users.colActions")}</th>
+                <th className="px-2 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colClient")}</th>
+                <th className="px-2 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colStatus")}</th>
+                <th className="px-2 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colQuota")}</th>
+                <th className="px-2 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colIpReset")}</th>
+                <th className="px-2 py-2.5 text-start font-medium whitespace-nowrap">{t("users.colExpires")}</th>
+                <th className="px-2 py-2.5 text-end font-medium whitespace-nowrap">{t("users.colActions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#6E6E6E]/20">
@@ -962,7 +962,7 @@ export function UsersPage() {
                     u.status === "active" ? "blue" : u.status === "on_hold" ? "grey" : "orange";
                   return (
                     <tr key={u.id} className="hover:bg-[#161616]/60 transition-[background-color] duration-100">
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      <td className="px-2 py-3 whitespace-nowrap">
                         <Switch
                           size="sm"
                           checked={selectedIds.has(u.id)}
@@ -970,7 +970,7 @@ export function UsersPage() {
                           aria-label={`Select ${u.username}`}
                         />
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      <td className="px-2 py-3 whitespace-nowrap max-w-[14rem]">
                         <div className="flex items-center gap-2">
                           <span
                             title={u.online ? `${t("users.onlineNow")} (${u.active_connections ?? 1})` : t("users.offline")}
@@ -985,7 +985,7 @@ export function UsersPage() {
                         </div>
                         {u.email && <div className="text-[11px] text-[#6E6E6E]">{u.email}</div>}
                         {u.note && (
-                          <div className="text-[11px] text-[#FDFDFD]/70 truncate max-w-[240px]" title={u.note}>
+                          <div className="text-[11px] text-[#FDFDFD]/70 truncate max-w-[190px]" title={u.note}>
                             {u.note}
                           </div>
                         )}
@@ -1003,7 +1003,7 @@ export function UsersPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      <td className="px-2 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <Switch
                             size="sm"
@@ -1014,13 +1014,13 @@ export function UsersPage() {
                           <Badge tone={tone}>{t(`status.${u.status}`)}</Badge>
                         </div>
                       </td>
-                      <td className="px-3 py-3 min-w-[140px]">
+                      <td className="px-2 py-3 min-w-[120px]">
                         <div className="space-y-1">
                           <div dir="ltr" className="font-mono text-[11px] text-[#FDFDFD]/90 w-fit">
                             {formatBytes(u.traffic_used_bytes)} /{" "}
                             {u.traffic_limit_bytes > 0 ? formatBytes(u.traffic_limit_bytes) : t("users.unlimited")}
                           </div>
-                          <div className="h-1.5 w-36 rounded-full bg-[#161616] overflow-hidden">
+                          <div className="h-1.5 w-28 rounded-full bg-[#161616] overflow-hidden">
                             <div
                               className="h-full rounded-full"
                               style={{
