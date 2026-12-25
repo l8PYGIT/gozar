@@ -285,6 +285,7 @@ pub async fn create_subscription(
             reset_strategy: "no_reset".into(),
             inbound_ids: Vec::new(),
             group_ids: Vec::new(),
+            note: None,
         }),
     )
     .await?;

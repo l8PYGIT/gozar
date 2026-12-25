@@ -1,18 +1,25 @@
-import {ManageClients} from "@/components/management";
+import { ManageClients } from "@/components/management";
 import { ConfirmAction } from "@/components/confirm-action";
 import { ClientTargets, useFleet } from "@/components/fleet";
+import { SubscriptionActivity } from "@/components/subscription-activity";
+import { TrafficRollupChart } from "@/components/traffic-rollup-chart";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Activity,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
+  History,
   Info,
   PauseCircle,
   Pencil,
   Plus,
+  QrCode,
   RotateCcw,
   Search,
+  Smartphone,
   Trash2,
   Users as UsersIcon,
   X,
@@ -26,13 +33,33 @@ import { CopyableField } from "@/components/ui/origin-inputs";
 import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
 import { AppSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { opsApi, proxyApi, publicPortalUrl, type ShareUriItem, type UserRecord } from "@/lib/api";
+import { api, opsApi, proxyApi, publicPortalUrl, type ShareUriItem, type UserRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { EASE_OUT, SPRING_RAIL, STAGGER_CONTAINER, STAGGER_ITEM } from "@/lib/motion";
 import { copyToClipboard, formatBytes, formatLabel } from "@/lib/utils";
 
 const STATUS_TABS = ["all", "online", "active", "on_hold", "limited", "expired", "disabled"] as const;
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 0] as const;
+type InfoTab = "subscription" | "devices" | "history" | "traffic";
+type TrafficRange = "24h" | "7d" | "30d";
+
+function csvCell(raw: string | number | boolean | null | undefined): string {
+  const s = raw == null ? "" : String(raw);
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function triggerDownload(content: string, mime: string, filename: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function defaultDateInDays(days: number): string {
   const dt = new Date(Date.now() + days * 86_400_000);
@@ -116,6 +143,7 @@ export function UsersPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [editUser, setEditUser] = useState<UserRecord | null>(null);
   const [editEmail, setEditEmail] = useState("");
+  const [editNote, setEditNote] = useState("");
   const [editStatus, setEditStatus] = useState("active");
   const [editLimitGb, setEditLimitGb] = useState("0");
   const [expiryMode,setExpiryMode] = useState("keep");
@@ -139,6 +167,7 @@ export function UsersPage() {
     setExactDate("");
     setEditUser(u);
     setEditEmail(u.email ?? "");
+    setEditNote(u.note ?? "");
     setEditStatus(u.status);
     setEditLimitGb(
       u.traffic_limit_bytes > 0
@@ -167,6 +196,7 @@ export function UsersPage() {
     try {
       await opsApi.updateUser(editUser.id, {
         email: editEmail.trim() || null,
+        note: editNote,
         status: editStatus,
         traffic_limit_bytes: quotaBytes(editLimitGb),
         expire_days: expiryMode==="days" ? Number(editExpireDays) : null,
@@ -188,12 +218,15 @@ export function UsersPage() {
     }
   };
   const [infoClient, setInfoClient] = useState<UserRecord | null>(null);
+  const [infoTab, setInfoTab] = useState<InfoTab>("subscription");
+  const [trafficRange, setTrafficRange] = useState<TrafficRange>("24h");
   const [infoUris, setInfoUris] = useState<ShareUriItem[]>([]);
   const [copiedSub, setCopiedSub] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
+  const [note, setNote] = useState("");
   const [factor, setFactor] = useState("");
   const [rawCap, setRawCap] = useState("");
   const [limitGb, setLimitGb] = useState("100");
@@ -209,6 +242,41 @@ export function UsersPage() {
   const [chosenInbounds, setChosenInbounds] = useState<Set<string>>(new Set());
   const [chosenGroupIds, setChosenGroupIds] = useState<Set<string>>(new Set());
   const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [ownerFilter, setOwnerFilter] = useState<string>("all");
+  const [nodeFilter, setNodeFilter] = useState<string>("all");
+  const [expiringSoonOnly, setExpiringSoonOnly] = useState(false);
+  const [highUsageOnly, setHighUsageOnly] = useState(false);
+
+  const { data: admins } = useQuery({
+    queryKey: ["admins"],
+    queryFn: api.listAdmins,
+    enabled: fleet.admin,
+  });
+
+  const userTrafficQuery = useQuery({
+    queryKey: ["user-traffic", infoClient?.id, trafficRange],
+    queryFn: () => opsApi.userTraffic(infoClient!.id, trafficRange),
+    enabled: Boolean(infoClient && infoTab === "traffic"),
+  });
+
+  const trafficTotals = useMemo(() => {
+    const pts = userTrafficQuery.data ?? [];
+    let up = 0;
+    let down = 0;
+    for (const p of pts) {
+      up += p.bytes_up || 0;
+      down += p.bytes_down || 0;
+    }
+    return { up, down, total: up + down };
+  }, [userTrafficQuery.data]);
+
+  const ownerNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of admins ?? []) {
+      map.set(a.id, a.username);
+    }
+    return map;
+  }, [admins]);
 
   const groupNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -241,6 +309,9 @@ export function UsersPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const nowMs = Date.now();
+    const threeDaysMs = 3 * 86_400_000;
+    const nodeUsers = nodeFilter !== "all" ? fleet.row(nodeFilter)?.user_ids ?? [] : null;
     return (users ?? []).filter((u) => {
       if (statusFilter === "online") {
         if (!u.online) return false;
@@ -248,10 +319,105 @@ export function UsersPage() {
         return false;
       }
       if (groupFilter !== "all" && !(u.group_ids ?? []).includes(groupFilter)) return false;
-      if (q && !u.username.toLowerCase().includes(q)) return false;
+      if (ownerFilter !== "all" && u.owner_admin_id !== ownerFilter) return false;
+      if (nodeUsers !== null && !nodeUsers.includes(u.id)) return false;
+      if (expiringSoonOnly) {
+        if (!u.expire_at) return false;
+        const diff = Date.parse(u.expire_at) - nowMs;
+        if (Number.isNaN(diff) || diff <= 0 || diff > threeDaysMs) return false;
+      }
+      if (highUsageOnly) {
+        if (u.traffic_limit_bytes <= 0 || u.traffic_used_bytes / u.traffic_limit_bytes < 0.85) {
+          return false;
+        }
+      }
+      if (q) {
+        const hay = `${u.username}\n${u.email ?? ""}\n${u.note ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [users, statusFilter, groupFilter, search]);
+  }, [users, statusFilter, groupFilter, ownerFilter, nodeFilter, expiringSoonOnly, highUsageOnly, search, fleet]);
+
+  const hasActiveFilters =
+    statusFilter !== "all" ||
+    groupFilter !== "all" ||
+    ownerFilter !== "all" ||
+    nodeFilter !== "all" ||
+    expiringSoonOnly ||
+    highUsageOnly ||
+    search.trim().length > 0;
+
+  const clearAllFilters = () => {
+    setStatusFilter("all");
+    setGroupFilter("all");
+    setOwnerFilter("all");
+    setNodeFilter("all");
+    setExpiringSoonOnly(false);
+    setHighUsageOnly(false);
+    setSearch("");
+    setPage(1);
+  };
+
+  const exportCsv = () => {
+    const headers = [
+      "username",
+      "email",
+      "note",
+      "status",
+      "traffic_used_bytes",
+      "traffic_limit_bytes",
+      "expire_at",
+      "ip_limit",
+      "reset_strategy",
+      "owner",
+      "groups",
+    ];
+    const lines = [headers.join(",")];
+    for (const u of filtered) {
+      lines.push(
+        [
+          csvCell(u.username),
+          csvCell(u.email ?? ""),
+          csvCell(u.note ?? ""),
+          csvCell(u.status),
+          csvCell(u.traffic_used_bytes),
+          csvCell(u.traffic_limit_bytes),
+          csvCell(u.expire_at ?? ""),
+          csvCell(u.ip_limit),
+          csvCell(u.reset_strategy),
+          csvCell(u.owner_admin_id ? ownerNameMap.get(u.owner_admin_id) ?? u.owner_admin_id : ""),
+          csvCell((u.group_ids ?? []).map((id) => groupNameMap.get(id) ?? id).join("|")),
+        ].join(","),
+      );
+    }
+    triggerDownload(lines.join("\n"), "text/csv;charset=utf-8", `gozar-users-${new Date().toISOString().slice(0, 10)}.csv`);
+    toast.success(fleet.fa ? `خروجی CSV (${filtered.length} کاربر) آماده شد` : `Exported ${filtered.length} client(s) to CSV`);
+  };
+
+  const exportJson = () => {
+    const rows = filtered.map((u) => ({
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      note: u.note ?? "",
+      status: u.status,
+      traffic_used_bytes: u.traffic_used_bytes,
+      traffic_limit_bytes: u.traffic_limit_bytes,
+      expire_at: u.expire_at,
+      ip_limit: u.ip_limit,
+      reset_strategy: u.reset_strategy,
+      owner_admin_id: u.owner_admin_id,
+      group_ids: u.group_ids ?? [],
+      online: Boolean(u.online),
+    }));
+    triggerDownload(
+      JSON.stringify(rows, null, 2),
+      "application/json;charset=utf-8",
+      `gozar-users-${new Date().toISOString().slice(0, 10)}.json`,
+    );
+    toast.success(fleet.fa ? `خروجی JSON (${filtered.length} کاربر) آماده شد` : `Exported ${filtered.length} client(s) to JSON`);
+  };
 
   const effectivePageSize = pageSize === 0 ? Math.max(1, filtered.length) : pageSize;
   const totalPages = Math.max(1, Math.ceil(filtered.length / effectivePageSize));
@@ -287,6 +453,7 @@ export function UsersPage() {
     setChosenNodes([]);
     setFactor("");
     setRawCap("");
+    setNote("");
     setChosenGroupIds(new Set());
     setErrorMsg(null);
     directTouched.current=false;
@@ -296,6 +463,8 @@ export function UsersPage() {
 
   const openInfoModal = async (client: UserRecord) => {
     setInfoClient(client);
+    setInfoTab("subscription");
+    setTrafficRange("24h");
     setCopiedSub(false);
     try {
       const uris = await proxyApi.subscriptionUris(client.sub_token);
@@ -343,6 +512,7 @@ export function UsersPage() {
         node_ids: chosenNodes,
         username,
         email: email.trim() || null,
+        note: note.trim() || null,
         traffic_limit_bytes: quotaBytes(limitGb),
         expire_at: !onHold && !lifetime && expireDate ? new Date(expireDate+"T23:59:59").toISOString() : null,
         lifetime_seconds: !onHold && lifetime ? Number(lifetime)*3600 : null,
@@ -357,6 +527,7 @@ export function UsersPage() {
       const created=await opsApi.createUser({...payload,operation_id:operation.current.id||undefined});
       setUsername("");
       setEmail("");
+      setNote("");
       setChosenInbounds(new Set());
       setChosenGroupIds(new Set());
       setCreateOpen(false);
@@ -393,9 +564,19 @@ export function UsersPage() {
             {t("users.subtitle")}
           </p>
         </div>
-        <Button size="sm" onClick={openCreateModal}>
-          <Plus className="h-3.5 w-3.5" strokeWidth={2} /> {t("users.create")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={filtered.length === 0} onClick={exportCsv}>
+            <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+            CSV
+          </Button>
+          <Button size="sm" variant="secondary" disabled={filtered.length === 0} onClick={exportJson}>
+            <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+            JSON
+          </Button>
+          <Button size="sm" onClick={openCreateModal}>
+            <Plus className="h-3.5 w-3.5" strokeWidth={2} /> {t("users.create")}
+          </Button>
+        </div>
       </motion.div>
 
       <InlineAlert message={errorMsg} onDismiss={() => setErrorMsg(null)} />
@@ -492,7 +673,7 @@ export function UsersPage() {
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full">
           {(inboundGroups ?? []).length > 0 && (
             <AppSelect
               value={groupFilter}
@@ -507,15 +688,67 @@ export function UsersPage() {
               ]}
             />
           )}
-          <div className="relative w-full sm:w-64">
+          {fleet.admin && (admins ?? []).length > 0 && (
+            <AppSelect
+              value={ownerFilter}
+              onValueChange={(v) => { setOwnerFilter(v); setPage(1); }}
+              className="h-9 w-44 text-xs"
+              options={[
+                { value: "all", label: fleet.fa ? "همه مالک‌ها" : "All Owners" },
+                ...(admins ?? []).map((a) => ({
+                  value: a.id,
+                  label: `${a.username} (${formatLabel(a.role)})`,
+                })),
+              ]}
+            />
+          )}
+          {fleet.admin && fleet.items.length > 0 && (
+            <AppSelect
+              value={nodeFilter}
+              onValueChange={(v) => { setNodeFilter(v); setPage(1); }}
+              className="h-9 w-44 text-xs"
+              options={[
+                { value: "all", label: fleet.fa ? "همه نودها" : "All Nodes" },
+                ...fleet.items.map((n) => ({
+                  value: n.id,
+                  label: n.name + (n.is_local ? (fleet.fa ? " · محلی" : " · Local") : ""),
+                })),
+              ]}
+            />
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant={expiringSoonOnly ? "danger" : "secondary"}
+            onClick={() => { setExpiringSoonOnly((v) => !v); setPage(1); }}
+            className="h-9"
+          >
+            {fleet.fa ? "انقضا ≤ ۳ روز" : "Expiring ≤ 3d"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={highUsageOnly ? "danger" : "secondary"}
+            onClick={() => { setHighUsageOnly((v) => !v); setPage(1); }}
+            className="h-9"
+          >
+            {fleet.fa ? "مصرف ≥ ۸۵٪" : "Usage ≥ 85%"}
+          </Button>
+          <div className="relative flex-1 min-w-[200px] sm:max-w-xs ms-auto">
             <Search className="h-3.5 w-3.5 text-[#6E6E6E] absolute start-3 top-1/2 -translate-y-1/2" />
             <Input
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder={t("users.search")}
+              placeholder={fleet.fa ? "جستجو نام، ایمیل یا یادداشت..." : "Search name, email, or note..."}
               className="ps-9 h-9 text-xs"
             />
           </div>
+          {hasActiveFilters && (
+            <Button type="button" size="sm" variant="ghost" onClick={clearAllFilters} className="h-9">
+              <X className="h-3.5 w-3.5" />
+              {fleet.fa ? "پاک کردن فیلترها" : "Clear Filters"}
+            </Button>
+          )}
         </div>
       </motion.div>
 
@@ -616,6 +849,7 @@ export function UsersPage() {
                             )}
                           </div>
                           {u.email && <div className="text-[11px] text-[#6E6E6E] truncate">{u.email}</div>}
+                          {u.note && <div className="text-[11px] text-[#FDFDFD]/70 truncate max-w-[220px]">{u.note}</div>}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -750,6 +984,11 @@ export function UsersPage() {
                           )}
                         </div>
                         {u.email && <div className="text-[11px] text-[#6E6E6E]">{u.email}</div>}
+                        {u.note && (
+                          <div className="text-[11px] text-[#FDFDFD]/70 truncate max-w-[240px]" title={u.note}>
+                            {u.note}
+                          </div>
+                        )}
                         {(u.group_ids ?? []).length > 0 && (
                           <div className="mt-1 flex flex-wrap gap-1">
                             {(u.group_ids ?? []).map((gid) => {
@@ -942,6 +1181,19 @@ export function UsersPage() {
                       placeholder="client@example.com"
                     />
                   </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-[#6E6E6E]">
+                      {fleet.fa ? "یادداشت مدیر (اختیاری)" : "Admin Note (Optional)"}
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={500}
+                      value={editNote}
+                      onChange={(e) => setEditNote(e.target.value)}
+                      placeholder={fleet.fa ? "توضیح داخلی درباره کاربر..." : "Internal note about this client..."}
+                      className="w-full rounded-lg border border-[#6E6E6E]/40 bg-[#161616] px-3 py-2 text-xs text-[#FDFDFD] placeholder:text-[#6E6E6E] focus:border-[#007BB5] focus:outline-none focus:ring-2 focus:ring-[#007BB5]/30"
+                    />
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1.5">
                       <label className="text-xs font-medium text-[#6E6E6E]">Traffic Limit (GiB)</label>
@@ -1130,13 +1382,26 @@ export function UsersPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[#FDFDFD]/80">{t("Email / Note (optional)")}</label>
+                    <label className="text-xs font-medium text-[#FDFDFD]/80">{t("Email")}</label>
                     <Input
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="alice@example.com"
                     />
                   </div>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#FDFDFD]/80">
+                    {fleet.fa ? "یادداشت (اختیاری)" : "Note (Optional)"}
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={fleet.fa ? "یادداشت داخلی درباره اشتراک..." : "Internal operator note..."}
+                    className="w-full rounded-lg border border-[#6E6E6E]/40 bg-[#161616] px-3 py-2 text-xs text-[#FDFDFD] placeholder:text-[#6E6E6E] focus:border-[#007BB5] focus:outline-none focus:ring-2 focus:ring-[#007BB5]/30"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1327,144 +1592,252 @@ export function UsersPage() {
                 exit={{ opacity: 0, scale: 0.96, y: 6 }}
                 transition={{ duration: 0.18, ease: EASE_OUT }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-xl border border-[#6E6E6E]/35 bg-[#242424] p-6 shadow-2xl text-[#FDFDFD] space-y-4"
+                className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-xl border border-[#6E6E6E]/35 bg-[#242424] p-6 shadow-2xl text-[#FDFDFD] space-y-4"
               >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-semibold">{infoClient.username}</h2>
-                  <Badge tone={infoClient.status === "active" ? "blue" : "orange"}>
-                    {formatLabel(infoClient.status)}
-                  </Badge>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="text-base font-semibold truncate">{infoClient.username}</h2>
+                    <Badge tone={infoClient.status === "active" ? "blue" : "orange"}>
+                      {formatLabel(infoClient.status)}
+                    </Badge>
+                  </div>
+                  {infoClient.note && (
+                    <p className="mt-1 text-xs text-[#FDFDFD]/70 break-words">{infoClient.note}</p>
+                  )}
                 </div>
                 <Button size="icon" variant="ghost" onClick={() => setInfoClient(null)}>
                   <X className="h-4 w-4" />
                 </Button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 rounded-lg bg-[#161616] p-3 text-xs font-mono">
-                <div>
-                  <div className="text-[#6E6E6E] text-[11px]">{t("Quota")}</div>
-                  <div className="text-[#FDFDFD] mt-0.5">
-                    {infoClient.traffic_limit_bytes > 0
-                      ? formatBytes(infoClient.traffic_limit_bytes)
-                      : t("users.unlimited")}
+              <div className="flex flex-wrap gap-1 rounded-lg bg-[#161616] p-1 border border-[#6E6E6E]/25">
+                {(
+                  [
+                    { key: "subscription", label: fleet.fa ? "اشتراک و QR" : "Subscription & QR", icon: QrCode },
+                    { key: "devices", label: fleet.fa ? "دستگاه‌ها (HWID)" : "Devices (HWID)", icon: Smartphone },
+                    { key: "history", label: fleet.fa ? "تاریخچه دریافت" : "Fetch History", icon: History },
+                    { key: "traffic", label: fleet.fa ? "نمودار مصرف" : "Traffic Chart", icon: Activity },
+                  ] as const
+                ).map((item) => {
+                  const active = infoTab === item.key;
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setInfoTab(item.key)}
+                      className="relative flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer border-0 bg-transparent"
+                    >
+                      {active && (
+                        <motion.div
+                          layoutId="user-info-tab"
+                          transition={SPRING_RAIL}
+                          className="absolute inset-0 rounded-md bg-[#007BB5]"
+                        />
+                      )}
+                      <Icon className="relative z-10 h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span className={`relative z-10 ${active ? "text-[#FDFDFD]" : "text-[#FDFDFD]/70"}`}>
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {infoTab === "subscription" && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 rounded-lg bg-[#161616] p-3 text-xs font-mono">
+                    <div>
+                      <div className="text-[#6E6E6E] text-[11px]">{t("Quota")}</div>
+                      <div className="text-[#FDFDFD] mt-0.5">
+                        {infoClient.traffic_limit_bytes > 0
+                          ? formatBytes(infoClient.traffic_limit_bytes)
+                          : t("users.unlimited")}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#6E6E6E] text-[11px]">{t("Expires")}</div>
+                      <div className="text-[#FDFDFD] mt-0.5">
+                        {infoClient.expire_at
+                          ? new Date(infoClient.expire_at).toLocaleDateString()
+                          : t("users.never")}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#6E6E6E] text-[11px]">{t("IP Limit")}</div>
+                      <div className="text-[#FDFDFD] mt-0.5">
+                        {infoClient.ip_limit > 0 ? `${infoClient.ip_limit} IPs` : t("users.unlimited")}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div className="text-[#6E6E6E] text-[11px]">{t("Expires")}</div>
-                  <div className="text-[#FDFDFD] mt-0.5">
-                    {infoClient.expire_at
-                      ? new Date(infoClient.expire_at).toLocaleDateString()
-                      : t("users.never")}
+
+                  <div className="flex justify-center rounded-xl bg-[#FDFDFD] p-4">
+                    <QRCodeSVG
+                      value={`${baseOrigin}/sub/${infoClient.sub_token}`}
+                      size={172}
+                      bgColor="#FDFDFD"
+                      fgColor="#1D1D1D"
+                    />
                   </div>
-                </div>
-                <div>
-                  <div className="text-[#6E6E6E] text-[11px]">{t("IP Limit")}</div>
-                  <div className="text-[#FDFDFD] mt-0.5">
-                    {infoClient.ip_limit > 0 ? `${infoClient.ip_limit} IPs` : t("users.unlimited")}
+
+                  <div className="flex flex-wrap gap-2">
+                    <Button className="flex-1" onClick={() => void copySubUrl(infoClient.sub_token)}>
+                      {copiedSub ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      {copiedSub ? "Copied Sub Link" : "Copy Subscription Link"}
+                    </Button>
+                    <a
+                      href={publicPortalUrl(infoClient.sub_token)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#6E6E6E] px-3.5 text-xs font-medium text-[#FDFDFD] hover:bg-[#7D7D7D]"
+                    >{t("Portal")}<ExternalLink className="h-3.5 w-3.5" />
+                    </a>
                   </div>
-                </div>
-              </div>
 
-              <div className="flex justify-center rounded-xl bg-[#FDFDFD] p-4">
-                <QRCodeSVG
-                  value={`${baseOrigin}/sub/${infoClient.sub_token}`}
-                  size={172}
-                  bgColor="#FDFDFD"
-                  fgColor="#1D1D1D"
-                />
-              </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ConfirmAction
+                      label={fleet.fa ? "ابطال لینک اشتراک" : "Revoke Sub Link"}
+                      description={
+                        fleet.fa
+                          ? `توکن اشتراک «${infoClient.username}» تغییر می‌کند و لینک قبلی دیگر کار نمی‌کند.`
+                          : `Rotate '${infoClient.username}' subscription token? The previous URL will stop working.`
+                      }
+                      run={async () => {
+                        await opsApi.bulkUserAction([infoClient.id], "revoke_sub");
+                        const refreshed = await refetch();
+                        const updated = refreshed.data?.find((item) => item.id === infoClient.id);
+                        if (updated) {
+                          void openInfoModal(updated);
+                        }
+                        toast.success(
+                          fleet.fa ? "لینک اشتراک جدید صادر شد" : "Subscription link rotated",
+                        );
+                      }}
+                    />
+                    <ConfirmAction
+                      label={fleet.fa ? "ریست حجم مصرفی" : "Reset Traffic"}
+                      description={
+                        fleet.fa
+                          ? `مصرف ثبت‌شدهٔ «${infoClient.username}» صفر می‌شود.`
+                          : `Reset recorded traffic usage for '${infoClient.username}' to zero?`
+                      }
+                      run={async () => {
+                        await opsApi.bulkUserAction([infoClient.id], "reset_traffic");
+                        const refreshed = await refetch();
+                        const updated = refreshed.data?.find((item) => item.id === infoClient.id);
+                        if (updated) {
+                          setInfoClient(updated);
+                        }
+                        toast.success(fleet.fa ? "حجم مصرفی ریست شد" : "Traffic usage reset");
+                      }}
+                    />
+                  </div>
 
-              <div className="flex flex-wrap gap-2">
-                <Button className="flex-1" onClick={() => void copySubUrl(infoClient.sub_token)}>
-                  {copiedSub ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  {copiedSub ? "Copied Sub Link" : "Copy Subscription Link"}
-                </Button>
-                <a
-                  href={publicPortalUrl(infoClient.sub_token)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#6E6E6E] px-3.5 text-xs font-medium text-[#FDFDFD] hover:bg-[#7D7D7D]"
-                >{t("Portal")}<ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              </div>
+                  <CopyableField
+                    label="Subscription URL"
+                    value={`${baseOrigin}/sub/${infoClient.sub_token}`}
+                  />
 
-              <div className="flex flex-wrap items-center gap-2">
-                <ConfirmAction
-                  label={fleet.fa ? "ابطال لینک اشتراک" : "Revoke Sub Link"}
-                  description={
-                    fleet.fa
-                      ? `توکن اشتراک «${infoClient.username}» تغییر می‌کند و لینک قبلی دیگر کار نمی‌کند.`
-                      : `Rotate '${infoClient.username}' subscription token? The previous URL will stop working.`
-                  }
-                  run={async () => {
-                    await opsApi.bulkUserAction([infoClient.id], "revoke_sub");
-                    const refreshed = await refetch();
-                    const updated = refreshed.data?.find((item) => item.id === infoClient.id);
-                    if (updated) {
-                      void openInfoModal(updated);
-                    }
-                    toast.success(
-                      fleet.fa ? "لینک اشتراک جدید صادر شد" : "Subscription link rotated",
-                    );
-                  }}
-                />
-                <ConfirmAction
-                  label={fleet.fa ? "ریست حجم مصرفی" : "Reset Traffic"}
-                  description={
-                    fleet.fa
-                      ? `مصرف ثبت‌شدهٔ «${infoClient.username}» صفر می‌شود.`
-                      : `Reset recorded traffic usage for '${infoClient.username}' to zero?`
-                  }
-                  run={async () => {
-                    await opsApi.bulkUserAction([infoClient.id], "reset_traffic");
-                    const refreshed = await refetch();
-                    const updated = refreshed.data?.find((item) => item.id === infoClient.id);
-                    if (updated) {
-                      setInfoClient(updated);
-                    }
-                    toast.success(fleet.fa ? "حجم مصرفی ریست شد" : "Traffic usage reset");
-                  }}
-                />
-              </div>
-
-              <CopyableField
-                label="Subscription URL"
-                value={`${baseOrigin}/sub/${infoClient.sub_token}`}
-              />
-
-              {infoUris.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[#6E6E6E]/25">
-                  <div className="text-xs font-medium text-[#6E6E6E]">{t("Inbound Share Links")}</div>
-                  {infoUris.some((u) => u.uri.startsWith("dnst://")) && (
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-[#FDFDFD]/75">{t("Custom DNS Resolver Override (Optional)")}</label>
-                      <Input
-                        value={customDnsResolver}
-                        onChange={(e) => setCustomDnsResolver(e.target.value)}
-                        placeholder="e.g. 8.8.8.8:53 or local ISP DNS IP:53"
-                        className="h-8 font-mono text-xs"
-                      />
+                  {infoUris.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-[#6E6E6E]/25">
+                      <div className="text-xs font-medium text-[#6E6E6E]">{t("Inbound Share Links")}</div>
+                      {infoUris.some((u) => u.uri.startsWith("dnst://")) && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-[#FDFDFD]/75">{t("Custom DNS Resolver Override (Optional)")}</label>
+                          <Input
+                            value={customDnsResolver}
+                            onChange={(e) => setCustomDnsResolver(e.target.value)}
+                            placeholder="e.g. 8.8.8.8:53 or local ISP DNS IP:53"
+                            className="h-8 font-mono text-xs"
+                          />
+                        </div>
+                      )}
+                      {infoUris.map((item) => {
+                        let finalUri = item.uri;
+                        const cleanRes = customDnsResolver.trim();
+                        if (cleanRes && finalUri.startsWith("dnst://")) {
+                          const [withoutHash, hash] = finalUri.split("#");
+                          const [base, query] = withoutHash.split("?");
+                          const params = new URLSearchParams(query ?? "");
+                          params.set("resolvers", cleanRes);
+                          finalUri = `${base}?${params.toString()}${hash ? `#${hash}` : ""}`;
+                        }
+                        return (
+                          <CopyableField
+                            key={item.tag}
+                            label={`${item.tag} (${formatLabel(item.protocol)})`}
+                            value={finalUri}
+                          />
+                        );
+                      })}
                     </div>
                   )}
-                  {infoUris.map((item) => {
-                    let finalUri = item.uri;
-                    const cleanRes = customDnsResolver.trim();
-                    if (cleanRes && finalUri.startsWith("dnst://")) {
-                      const [withoutHash, hash] = finalUri.split("#");
-                      const [base, query] = withoutHash.split("?");
-                      const params = new URLSearchParams(query ?? "");
-                      params.set("resolvers", cleanRes);
-                      finalUri = `${base}?${params.toString()}${hash ? `#${hash}` : ""}`;
-                    }
-                    return (
-                      <CopyableField
-                        key={item.tag}
-                        label={`${item.tag} (${formatLabel(item.protocol)})`}
-                        value={finalUri}
-                      />
-                    );
-                  })}
+                </div>
+              )}
+
+              {infoTab === "devices" && (
+                <SubscriptionActivity id={infoClient.id} fa={fleet.fa} view="devices" />
+              )}
+
+              {infoTab === "history" && (
+                <SubscriptionActivity id={infoClient.id} fa={fleet.fa} view="history" />
+              )}
+
+              {infoTab === "traffic" && (
+                <div className="space-y-3 rounded-xl bg-[#161616] border border-[#6E6E6E]/25 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg bg-[#242424] p-1 border border-[#6E6E6E]/25">
+                      {(
+                        [
+                          { key: "24h", label: fleet.fa ? "۲۴ ساعت" : "24h" },
+                          { key: "7d", label: fleet.fa ? "۷ روز" : "7d" },
+                          { key: "30d", label: fleet.fa ? "۳۰ روز" : "30d" },
+                        ] as const
+                      ).map((opt) => {
+                        const active = trafficRange === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => setTrafficRange(opt.key)}
+                            className="relative rounded-md px-3 py-1 text-xs font-medium cursor-pointer border-0 bg-transparent"
+                          >
+                            {active && (
+                              <motion.div
+                                layoutId="user-traffic-range"
+                                transition={SPRING_RAIL}
+                                className="absolute inset-0 rounded-md bg-[#007BB5]"
+                              />
+                            )}
+                            <span className={`relative z-10 font-mono ${active ? "text-[#FDFDFD]" : "text-[#FDFDFD]/70"}`}>
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+                      <span className="text-[#007BB5]">↓ {formatBytes(trafficTotals.down)}</span>
+                      <span className="text-[#6E6E6E]">↑ {formatBytes(trafficTotals.up)}</span>
+                      <span className="text-[#FDFDFD]">{formatBytes(trafficTotals.total)}</span>
+                    </div>
+                  </div>
+                  <InlineAlert message={userTrafficQuery.error?.message ?? null} />
+                  {userTrafficQuery.isPending ? (
+                    <div className="h-[210px] rounded-lg bg-[#242424] animate-pulse" />
+                  ) : trafficTotals.total === 0 ? (
+                    <div className="h-[210px] flex flex-col items-center justify-center rounded-lg bg-[#242424] text-xs text-[#6E6E6E] gap-1.5">
+                      <Activity className="h-5 w-5" strokeWidth={1.75} />
+                      <span>{fleet.fa ? "در این بازه مصرفی ثبت نشده است." : "No traffic recorded in this window."}</span>
+                    </div>
+                  ) : (
+                    <TrafficRollupChart
+                      points={userTrafficQuery.data ?? []}
+                      height={210}
+                      granularity={trafficRange === "24h" ? "hour" : "day"}
+                    />
+                  )}
                 </div>
               )}
             </motion.div>

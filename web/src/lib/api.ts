@@ -708,6 +708,7 @@ export interface UserRecord {
   ip_limit: number;
   sub_token: string;
   group_ids?: string[];
+  note?: string;
   reset_strategy: string;
   owner_admin_id: string | null;
   online?: boolean;
@@ -843,6 +844,7 @@ export const opsApi = {
     reset_strategy: string;
     inbound_ids?: string[];
     group_ids?: string[];
+    note?: string | null;
   }) => apiFetch<UserRecord>("/users", { method: "POST", body: JSON.stringify(req) }),
   updateUser: (
     id: string,
@@ -859,9 +861,12 @@ export const opsApi = {
       inbound_ids?: string[] | null;
       group_ids?: string[] | null;
       rotate_token?: boolean;
+      note?: string | null;
     },
   ) => apiFetch<UserRecord>(`/users/${id}`, { method: "PUT", body: JSON.stringify(req) }),
   userBindings: (id: string) => apiFetch<string[]>(`/users/${id}/bindings?direct=true`),
+  userTraffic: (id: string, range: "24h" | "7d" | "30d" = "24h") =>
+    apiFetch<TrafficRollupPoint[]>(`/users/${id}/traffic?range=${range}`),
   bulkUserAction: (
     ids: string[],
     action: string,

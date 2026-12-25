@@ -35,15 +35,56 @@ async fn advance(
     Ok((up.abs_diff(up.min(a)), down.abs_diff(down.min(b))))
 }
 
+async fn record_user_history(
+    conn: &mut SqliteConnection,
+    user_id: uuid::Uuid,
+    up: u64,
+    down: u64,
+) -> Result<(), DbError> {
+    if up == 0 && down == 0 {
+        return Ok(());
+    }
+    let bucket_hour = chrono::Utc::now().timestamp().div_euclid(3600);
+    let up_i = i64::try_from(up).unwrap_or(i64::MAX);
+    let down_i = i64::try_from(down).unwrap_or(i64::MAX);
+    sqlx::query(
+        "INSERT INTO user_traffic_history (user_id, bucket_hour, bytes_up, bytes_down) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(user_id, bucket_hour) DO UPDATE SET \
+         bytes_up = bytes_up + excluded.bytes_up, bytes_down = bytes_down + excluded.bytes_down",
+    )
+    .bind(user_id.to_string())
+    .bind(bucket_hour)
+    .bind(up_i)
+    .bind(down_i)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM user_traffic_history WHERE bucket_hour < ?1")
+        .bind(bucket_hour - 840)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 impl Database {
     pub async fn apply_snapshot(
         &self,
         node: Option<&str>,
         snapshot: &TrafficSnapshot,
     ) -> Result<Vec<String>, DbError> {
+        let (disabled, _) = self.apply_snapshot_detailed(node, snapshot).await?;
+        Ok(disabled)
+    }
+
+    pub async fn apply_snapshot_detailed(
+        &self,
+        node: Option<&str>,
+        snapshot: &TrafficSnapshot,
+    ) -> Result<(Vec<String>, Vec<String>), DbError> {
         let runtime = snapshot.runtime_id.to_string();
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let mut disabled = Vec::new();
+        let mut newly_limited = Vec::new();
         let mut total = (0_u64, 0_u64);
         let actual = snapshot.raw_users.as_deref().unwrap_or(&snapshot.users);
         if actual.len() != snapshot.users.len() {
@@ -87,14 +128,15 @@ impl Database {
                 rx.saturating_add(tx_bytes),
             )
             .await?
-                && status == "active"
-                && limit > 0
-                && used >= limit
             {
-                sqlx::query("UPDATE users SET status='limited' WHERE id=?")
-                    .bind(id.to_string())
-                    .execute(&mut *tx)
-                    .await?;
+                record_user_history(&mut tx, id, up, down).await?;
+                if status == "active" && limit > 0 && used >= limit {
+                    sqlx::query("UPDATE users SET status='limited' WHERE id=?")
+                        .bind(id.to_string())
+                        .execute(&mut *tx)
+                        .await?;
+                    newly_limited.push(name);
+                }
             }
         }
         for item in &snapshot.inbounds {
@@ -131,7 +173,7 @@ impl Database {
         sqlx::query("UPDATE nodes SET last_snapshot_at=unixepoch() WHERE (?1 IS NULL AND is_local=1) OR (name=?1 AND is_local=0)")
             .bind(node).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(disabled)
+        Ok((disabled, newly_limited))
     }
 
     pub async fn pending_revocations(&self) -> Result<Vec<String>, DbError> {

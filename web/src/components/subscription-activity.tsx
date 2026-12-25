@@ -11,7 +11,15 @@ type Data = {
   history: [string, string, string][];
 };
 
-export function SubscriptionActivity({ id, fa }: { id: string; fa: boolean }) {
+export function SubscriptionActivity({
+  id,
+  fa,
+  view = "both",
+}: {
+  id: string;
+  fa: boolean;
+  view?: "both" | "devices" | "history";
+}) {
   const url = `/subscriptions/${id}/activity`;
   const cache = useQueryClient();
   const q = useQuery({
@@ -19,7 +27,8 @@ export function SubscriptionActivity({ id, fa }: { id: string; fa: boolean }) {
     queryFn: () => apiFetch<Data>(url),
     refetchInterval: 30_000,
   });
-  const [tab, setTab] = useState<"devices" | "history">("devices");
+  const [tab, setTab] = useState<"devices" | "history">(view === "history" ? "history" : "devices");
+  const activeTab = view === "both" ? tab : view;
   const [limit, setLimit] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,35 +56,47 @@ export function SubscriptionActivity({ id, fa }: { id: string; fa: boolean }) {
   return (
     <div className="space-y-3 rounded-xl bg-[#161616] border border-[#6E6E6E]/25 p-4 text-xs">
       <InlineAlert message={error ?? q.error?.message ?? null} />
+      {q.isPending && !q.data && (
+        <div className="h-24 rounded-lg bg-[#242424] animate-pulse" />
+      )}
       {q.data && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg bg-[#242424] p-1 border border-[#6E6E6E]/25">
-              <button
-                type="button"
-                onClick={() => setTab("devices")}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer border-0 transition-colors ${
-                  tab === "devices"
-                    ? "bg-[#007BB5] text-[#FDFDFD]"
-                    : "bg-transparent text-[#FDFDFD]/70 hover:text-[#FDFDFD]"
-                }`}
-              >
-                <Smartphone size={12} />
-                {fa ? "دستگاه‌ها (HWID)" : "Devices (HWID)"} · {q.data.devices.length}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("history")}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer border-0 transition-colors ${
-                  tab === "history"
-                    ? "bg-[#007BB5] text-[#FDFDFD]"
-                    : "bg-transparent text-[#FDFDFD]/70 hover:text-[#FDFDFD]"
-                }`}
-              >
-                <History size={12} />
-                {fa ? "تاریخچه دریافت" : "Fetch History"} · {q.data.history.length}
-              </button>
-            </div>
+            {view === "both" ? (
+              <div className="inline-flex rounded-lg bg-[#242424] p-1 border border-[#6E6E6E]/25">
+                <button
+                  type="button"
+                  onClick={() => setTab("devices")}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer border-0 transition-colors ${
+                    tab === "devices"
+                      ? "bg-[#007BB5] text-[#FDFDFD]"
+                      : "bg-transparent text-[#FDFDFD]/70 hover:text-[#FDFDFD]"
+                  }`}
+                >
+                  <Smartphone size={12} />
+                  {fa ? "دستگاه‌ها (HWID)" : "Devices (HWID)"} · {q.data.devices.length}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("history")}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer border-0 transition-colors ${
+                    tab === "history"
+                      ? "bg-[#007BB5] text-[#FDFDFD]"
+                      : "bg-transparent text-[#FDFDFD]/70 hover:text-[#FDFDFD]"
+                  }`}
+                >
+                  <History size={12} />
+                  {fa ? "تاریخچه دریافت" : "Fetch History"} · {q.data.history.length}
+                </button>
+              </div>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#FDFDFD]">
+                {view === "devices" ? <Smartphone size={13} className="text-[#007BB5]" /> : <History size={13} className="text-[#007BB5]" />}
+                {view === "devices"
+                  ? `${fa ? "دستگاه‌های ثبت‌شده" : "Registered Devices"} · ${q.data.devices.length}`
+                  : `${fa ? "تاریخچه دریافت اشتراک" : "Subscription Fetch History"} · ${q.data.history.length}`}
+              </span>
+            )}
             <Badge tone={q.data.limit > 0 ? "blue" : "grey"} className="font-mono">
               {q.data.limit > 0
                 ? `${q.data.devices.length} / ${q.data.limit}`
@@ -85,7 +106,7 @@ export function SubscriptionActivity({ id, fa }: { id: string; fa: boolean }) {
             </Badge>
           </div>
 
-          {tab === "devices" && (
+          {activeTab === "devices" && (
             <div className="space-y-3">
               <form
                 onSubmit={(e) => {
@@ -165,7 +186,7 @@ export function SubscriptionActivity({ id, fa }: { id: string; fa: boolean }) {
             </div>
           )}
 
-          {tab === "history" && (
+          {activeTab === "history" && (
             <div className="space-y-1.5 max-h-56 overflow-y-auto">
               {q.data.history.length === 0 ? (
                 <div className="rounded-lg bg-[#242424] p-3 text-[#FDFDFD]/55 text-center">

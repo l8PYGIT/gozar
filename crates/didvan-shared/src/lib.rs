@@ -704,6 +704,8 @@ pub struct UserRecord {
     pub active_connections: u32,
     #[serde(default)]
     pub group_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub note: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -732,6 +734,8 @@ pub struct CreateUserRequest {
     pub inbound_ids: Vec<Uuid>,
     #[serde(default)]
     pub group_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -751,6 +755,8 @@ pub struct UpdateUserRequest {
     pub inbound_ids: Option<Vec<Uuid>>,
     pub group_ids: Option<Vec<Uuid>>,
     pub rotate_token: Option<bool>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -315,6 +315,20 @@ pub async fn set_rate(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn validate_user_note(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > 500
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(ApiError::BadRequest(
+            "note must be at most 500 characters without control bytes".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 pub async fn create_user(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -365,7 +379,15 @@ pub async fn create_user(
             Some(auth.admin.id),
         )
         .await?;
+    let note = match req.note.as_deref() {
+        Some(raw) => validate_user_note(raw)?,
+        None => String::new(),
+    };
     let result = async {
+        if !note.is_empty() {
+            state.db.set_user_note(created.id, &note).await?;
+            created.note.clone_from(&note);
+        }
         bind_user(&state, &auth, &req, &mut created).await?;
         if auth.scope.as_deref()==Some("provisioning") {
             super::resilience::preflight(&state,&created.sub_token,status).await?;
@@ -559,6 +581,7 @@ async fn apply_bulk_single(
                 group_ids: Some(group_ids),
                 rate_pct: None,
                 add_raw_bytes: None,
+                note: None,
             };
             update_bindings(state, &mut updated, &patch).await?;
             if matches!(user.status.as_str(), "active" | "on_hold") {
@@ -1524,6 +1547,53 @@ fn updated_expiry(
     Ok(expiry(req.expire_days, req.expire_at)?.or(existing.expire_at))
 }
 
+async fn reconcile_updated_user(
+    state: &AppState,
+    existing: &UserRecord,
+    updated: &mut UserRecord,
+    req: &UpdateUserRequest,
+    token_rotated: bool,
+) -> Result<(), ApiError> {
+    if matches!(updated.status.as_str(), "active" | "on_hold") {
+        if updated.expire_at.is_some_and(|t| t <= Utc::now()) {
+            updated.status = "expired".into();
+        } else if updated.traffic_limit_bytes > 0
+            && updated.traffic_used_bytes >= updated.traffic_limit_bytes
+        {
+            updated.status = "limited".into();
+        }
+    }
+    if !matches!(updated.status.as_str(), "active" | "on_hold") {
+        state
+            .db
+            .update_user_status(updated.id, &updated.status)
+            .await?;
+        sync_user_live_remove(state, &updated.username).await?;
+    } else if req.inbound_ids.is_some()
+        || req.group_ids.is_some()
+        || token_rotated
+        || !matches!(existing.status.as_str(), "active" | "on_hold")
+        || existing.expire_at.is_some_and(|t| t <= Utc::now())
+        || (existing.traffic_limit_bytes > 0
+            && existing.traffic_used_bytes >= existing.traffic_limit_bytes)
+    {
+        if !crate::sync::managed() {
+            state.zurvan.api.remove_user(&updated.username).await?;
+        }
+        if let Err(err) = sync_user_live_add(state, updated.id).await {
+            state.db.update_user_status(updated.id, "disabled").await?;
+            crate::sync::drain_revocations(state).await?;
+            return Err(err);
+        }
+    } else {
+        if crate::sync::managed() {
+            crate::sync::apply_local(state).await?;
+        }
+        crate::sync::persist_users(state).await?;
+    }
+    Ok(())
+}
+
 pub async fn update_user(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1566,6 +1636,10 @@ pub async fn update_user(
     validate_status(&req)?;
     let expire_at = updated_expiry(&req, &existing)?;
     let new_token = req.rotate_token.unwrap_or(false).then(password::generate_token);
+    let validated_note = match req.note.as_deref() {
+        Some(raw) => Some(validate_user_note(raw)?),
+        None => None,
+    };
     let mut updated = state
         .db
         .update_user_details(
@@ -1582,47 +1656,12 @@ pub async fn update_user(
         )
         .await?
         .ok_or_else(|| ApiError::NotFound("user not found".to_owned()))?;
-
+    if let Some(note) = validated_note {
+        state.db.set_user_note(updated.id, &note).await?;
+        updated.note = note;
+    }
     update_bindings(&state, &mut updated, &req).await?;
-
-    if matches!(updated.status.as_str(), "active" | "on_hold") {
-        if updated.expire_at.is_some_and(|t| t <= Utc::now()) {
-            updated.status = "expired".into();
-        } else if updated.traffic_limit_bytes > 0
-            && updated.traffic_used_bytes >= updated.traffic_limit_bytes
-        {
-            updated.status = "limited".into();
-        }
-    }
-    if !matches!(updated.status.as_str(), "active" | "on_hold") {
-        state
-            .db
-            .update_user_status(updated.id, &updated.status)
-            .await?;
-        sync_user_live_remove(&state, &updated.username).await?;
-    } else if req.inbound_ids.is_some()
-        || req.group_ids.is_some()
-        || new_token.is_some()
-        || !matches!(existing.status.as_str(), "active" | "on_hold")
-        || existing.expire_at.is_some_and(|t| t <= Utc::now())
-        || (existing.traffic_limit_bytes > 0
-            && existing.traffic_used_bytes >= existing.traffic_limit_bytes)
-    {
-        if !crate::sync::managed() {
-            state.zurvan.api.remove_user(&updated.username).await?;
-        }
-        if let Err(err) = sync_user_live_add(&state, updated.id).await {
-            state.db.update_user_status(updated.id, "disabled").await?;
-            crate::sync::drain_revocations(&state).await?;
-            return Err(err);
-        }
-    } else {
-        if crate::sync::managed() {
-            crate::sync::apply_local(&state).await?;
-        }
-        crate::sync::persist_users(&state).await?;
-    }
-
+    reconcile_updated_user(&state, &existing, &mut updated, &req, new_token.is_some()).await?;
     Ok(Json(updated))
 }
 
@@ -1650,6 +1689,36 @@ pub async fn user_inbound_bindings(
         state.db.list_user_inbound_ids(id).await?
     };
     Ok(Json(ids))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserTrafficQuery {
+    pub range: Option<String>,
+}
+
+pub async fn user_traffic_history(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Query(query): Query<UserTrafficQuery>,
+) -> Result<Json<Vec<TrafficRollupPoint>>, ApiError> {
+    auth.require_role(AdminRole::Reseller)?;
+    let user = state
+        .db
+        .get_user_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("user not found".to_owned()))?;
+    if auth.admin.role == AdminRole::Reseller && user.owner_admin_id != Some(auth.admin.id) {
+        return Err(ApiError::Forbidden("user belongs to another owner".into()));
+    }
+    let range = query.range.as_deref().unwrap_or("24h");
+    if !matches!(range, "24h" | "7d" | "30d") {
+        return Err(ApiError::BadRequest(
+            "range must be one of 24h, 7d, or 30d".to_owned(),
+        ));
+    }
+    let points = state.db.query_user_traffic_history(id, range).await?;
+    Ok(Json(points))
 }
 
 pub async fn traffic_rollups(

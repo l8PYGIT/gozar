@@ -148,6 +148,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/users/{id}/rated", put(ops::update_user))
         .route("/users/{id}", put(ops::update_user))
         .route("/users/{id}/bindings", get(ops::user_inbound_bindings))
+        .route("/users/{id}/traffic", get(ops::user_traffic_history))
         .route("/users/bulk", post(ops::bulk_user_action))
         .route("/traffic/rollups", get(ops::traffic_rollups))
         .route("/traffic/summary", get(ops::traffic_summary))

@@ -23,7 +23,7 @@ impl Database {
         let rows = sqlx::query(
             "SELECT id, username, email, status, traffic_limit_bytes, traffic_used_bytes, \
              expire_at, on_hold_duration_secs, ip_limit, sub_token, reset_strategy, \
-             owner_admin_id, created_at, updated_at FROM users ORDER BY created_at DESC",
+             owner_admin_id, note, created_at, updated_at FROM users ORDER BY created_at DESC",
         )
         .fetch_all(self.pool())
         .await?;
@@ -36,7 +36,7 @@ impl Database {
         let rows = sqlx::query(
             "SELECT id, username, email, status, traffic_limit_bytes, traffic_used_bytes, \
              expire_at, on_hold_duration_secs, ip_limit, sub_token, reset_strategy, \
-             owner_admin_id, created_at, updated_at FROM users WHERE owner_admin_id = ?1 ORDER BY created_at DESC",
+             owner_admin_id, note, created_at, updated_at FROM users WHERE owner_admin_id = ?1 ORDER BY created_at DESC",
         )
         .bind(owner_admin_id.to_string())
         .fetch_all(self.pool())
@@ -100,6 +100,7 @@ impl Database {
             online: false,
             active_connections: 0,
             group_ids: Vec::new(),
+            note: String::new(),
             created_at: now,
             updated_at: now,
         })
@@ -190,7 +191,7 @@ impl Database {
         let row = sqlx::query(
             "SELECT id, username, email, status, traffic_limit_bytes, traffic_used_bytes, \
              expire_at, on_hold_duration_secs, ip_limit, sub_token, reset_strategy, \
-             owner_admin_id, created_at, updated_at FROM users WHERE id = ?1",
+             owner_admin_id, note, created_at, updated_at FROM users WHERE id = ?1",
         )
         .bind(id.to_string())
         .fetch_optional(self.pool())
@@ -503,6 +504,84 @@ impl Database {
         .await?;
 
         self.get_user_by_id(id).await
+    }
+
+    pub async fn set_user_note(&self, id: Uuid, note: &str) -> Result<(), DbError> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("UPDATE users SET note = ?1, updated_at = ?2 WHERE id = ?3")
+            .bind(note)
+            .bind(&now)
+            .bind(id.to_string())
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn query_user_traffic_history(
+        &self,
+        user_id: Uuid,
+        range: &str,
+    ) -> Result<Vec<didvan_shared::TrafficRollupPoint>, DbError> {
+        let now_hour = Utc::now().timestamp().div_euclid(3600);
+        if range == "24h" {
+            let start_hour = now_hour - 23;
+            let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT bucket_hour, bytes_up, bytes_down FROM user_traffic_history \
+                 WHERE user_id = ?1 AND bucket_hour >= ?2 ORDER BY bucket_hour ASC",
+            )
+            .bind(user_id.to_string())
+            .bind(start_hour)
+            .fetch_all(self.pool())
+            .await?;
+            let map: std::collections::HashMap<i64, (i64, i64)> =
+                rows.into_iter().map(|(h, u, d)| (h, (u, d))).collect();
+            let mut out = Vec::with_capacity(24);
+            for offset in 0_i64..24 {
+                let h = start_hour + offset;
+                let (bytes_up, bytes_down) = map.get(&h).copied().unwrap_or((0, 0));
+                let bucket_ts = chrono::DateTime::from_timestamp(h * 3600, 0)
+                    .map_or_else(|| Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
+                out.push(didvan_shared::TrafficRollupPoint {
+                    bucket_ts,
+                    bytes_up,
+                    bytes_down,
+                });
+            }
+            return Ok(out);
+        }
+        let days: i64 = if range == "30d" { 30 } else { 7 };
+        let now_day = now_hour.div_euclid(24);
+        let start_day = now_day - (days - 1);
+        let start_hour = start_day * 24;
+        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT bucket_hour, bytes_up, bytes_down FROM user_traffic_history \
+             WHERE user_id = ?1 AND bucket_hour >= ?2 ORDER BY bucket_hour ASC",
+        )
+        .bind(user_id.to_string())
+        .bind(start_hour)
+        .fetch_all(self.pool())
+        .await?;
+        let mut by_day: std::collections::HashMap<i64, (i64, i64)> =
+            std::collections::HashMap::new();
+        for (h, u, d) in rows {
+            let day = h.div_euclid(24);
+            let entry = by_day.entry(day).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(u);
+            entry.1 = entry.1.saturating_add(d);
+        }
+        let mut out = Vec::with_capacity(usize::try_from(days).unwrap_or(7));
+        for offset in 0..days {
+            let d = start_day + offset;
+            let (bytes_up, bytes_down) = by_day.get(&d).copied().unwrap_or((0, 0));
+            let bucket_ts = chrono::DateTime::from_timestamp(d * 86_400, 0)
+                .map_or_else(|| Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
+            out.push(didvan_shared::TrafficRollupPoint {
+                bucket_ts,
+                bytes_up,
+                bytes_down,
+            });
+        }
+        Ok(out)
     }
 
     pub async fn query_traffic_rollups(
@@ -1331,6 +1410,7 @@ fn parse_user_row(row: &sqlx::sqlite::SqliteRow) -> Result<UserRecord, DbError> 
         online: false,
         active_connections: 0,
         group_ids: Vec::new(),
+        note: row.try_get::<String, _>("note").unwrap_or_default(),
         created_at: parse_dt(&created_str)?,
         updated_at: parse_dt(&updated_str)?,
     })

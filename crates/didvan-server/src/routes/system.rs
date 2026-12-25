@@ -903,14 +903,20 @@ pub async fn restore_backup(
                 .get("sub_token")
                 .and_then(Value::as_str)
                 .map_or_else(password::generate_token, str::to_owned);
-            if state
+            let note = item.get("note").and_then(Value::as_str).unwrap_or("");
+            let expire_at = item
+                .get("expire_at")
+                .and_then(Value::as_str)
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            if let Ok(created) = state
                 .db
                 .create_user(
                     username,
                     email,
                     status,
                     limit_bytes,
-                    None,
+                    expire_at,
                     None,
                     ip_limit,
                     &sub_token,
@@ -918,8 +924,10 @@ pub async fn restore_backup(
                     Some(auth.admin.id),
                 )
                 .await
-                .is_ok()
             {
+                if !note.is_empty() {
+                    let _ = state.db.set_user_note(created.id, note).await;
+                }
                 restored_users += 1;
             }
         }

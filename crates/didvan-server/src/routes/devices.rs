@@ -24,6 +24,16 @@ pub async fn activity(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require_permission(&state, "subscriptions", false).await?;
+    if auth.admin.role == didvan_shared::AdminRole::Reseller
+        && state
+            .db
+            .get_user_by_id(id)
+            .await?
+            .and_then(|u| u.owner_admin_id)
+            != Some(auth.admin.id)
+    {
+        return Err(ApiError::Forbidden("user belongs to another owner".into()));
+    }
     Ok(Json(state.db.subscription_activity(id).await?))
 }
 pub async fn update(
@@ -33,6 +43,16 @@ pub async fn update(
     Json(edit): Json<Update>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require_permission(&state, "subscriptions", true).await?;
+    if auth.admin.role == didvan_shared::AdminRole::Reseller
+        && state
+            .db
+            .get_user_by_id(id)
+            .await?
+            .and_then(|u| u.owner_admin_id)
+            != Some(auth.admin.id)
+    {
+        return Err(ApiError::Forbidden("user belongs to another owner".into()));
+    }
     if edit.limit.is_some_and(|v| v > 1000) {
         return Err(ApiError::BadRequest("Maximum 1000 devices".into()));
     }
@@ -68,6 +88,14 @@ pub async fn record(
         "hiddify",
         "nekobox",
         "shadowrocket",
+        "streisand",
+        "happ",
+        "karing",
+        "v2box",
+        "foxray",
+        "loon",
+        "surge",
+        "stash",
         "curl",
         "zurvan",
     ]
