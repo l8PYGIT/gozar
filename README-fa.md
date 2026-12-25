@@ -37,11 +37,16 @@
   <a href="README.md">English</a> · <strong>فارسی</strong>
 </p>
 
+<p align="center">
+  <img src=".github/assets/showcase.png" alt="نمایش محیط پنل گذر — روتینگ، کاربران، پورتال فارسی و صفحه ورود" width="920">
+</p>
+
 ---
 
 ## فهرست مطالب
 
 - [معرفی](#معرفی)
+- [تصاویر محیط پنل](#تصاویر-محیط-پنل)
 - [معماری](#معماری)
 - [قابلیت‌های کلیدی](#قابلیت‌های-کلیدی)
 - [شروع سریع](#شروع-سریع)
@@ -58,6 +63,21 @@
 **گذر (`Gozar`)** یک کنترل‌پلین خودمیزبان و memory-safe به زبان **Rust** (`axum`، `tokio`، `sqlx` با SQLite WAL) همراه با رابط وب داخلی **React 19 + TypeScript + Vite** است. این پنل برای مدیریت کاربران، سهمیه ترافیک، ناوگان چندنودی، روتینگ و اوت‌باندهای یکپارچه، هاست‌ها، سابسکریپشن‌ها و رله اختیاری Cloudflare Worker روی هسته [**thehole**](https://github.com/l8PYGIT/thehole) طراحی شده است.
 
 > **مرز معماری:** گذر فقط روی کنترل دسترسی، مدیریت ناوگان، روتینگ و حسابداری تمرکز دارد. فروش، پرداخت، کیف‌پول و ربات فروشگاه باید در سرویس مستقل و از طریق Provisioning API متصل شوند.
+
+---
+
+## تصاویر محیط پنل
+
+<details>
+<summary>مشاهده اسکرین‌شات‌های تمام‌اندازه</summary>
+
+| روتینگ و اوت‌باند یکپارچه (اسکوپ نود) | مدیریت کاربران و سهمیه |
+| :---: | :---: |
+| <img src=".github/assets/screenshot-routing.png" alt="Routing &amp; Outbounds" width="460"> | <img src=".github/assets/screenshot-users.png" alt="Clients &amp; Quotas" width="460"> |
+| **پورتال عمومی فارسی (RTL)** | **صفحه ورود و Passkey** |
+| <img src=".github/assets/screenshot-portal-fa.png" alt="Persian RTL Public Portal" width="460"> | <img src=".github/assets/screenshot-login.png" alt="Login Screen" width="460"> |
+
+</details>
 
 ---
 

@@ -35,11 +35,16 @@
   <strong>English</strong> · <a href="README-fa.md">فارسی</a>
 </p>
 
+<p align="center">
+  <img src=".github/assets/showcase.png" alt="Gozar Interface Showcase — Routing, Clients, Persian RTL Portal &amp; Login" width="920">
+</p>
+
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Screenshots](#screenshots)
 - [Architecture](#architecture)
 - [Key Features](#key-features)
 - [Quick Start](#quick-start)
@@ -56,6 +61,21 @@
 **Gozar** (`گذر`) is a self-hosted, memory-safe control plane built in **Rust** (`axum`, `tokio`, `sqlx` SQLite WAL) with an embedded **React 19 + TypeScript + Vite** web interface. It manages users, traffic quotas, multi-node edge fleets, unified routing/outbounds, hosts, subscriptions, and Cloudflare Worker WSS relays on top of the paired [**thehole**](https://github.com/l8PYGIT/thehole) proxy core.
 
 > **Design Boundary:** Gozar strictly focuses on access control, fleet orchestration, routing, and accounting. Sales, billing, balances, payment processing, and shop bots belong in an external service consuming the scoped Provisioning API.
+
+---
+
+## Screenshots
+
+<details>
+<summary>View full-size interface screenshots</summary>
+
+| Unified Ledger Routing &amp; Outbounds | Clients &amp; Quotas |
+| :---: | :---: |
+| <img src=".github/assets/screenshot-routing.png" alt="Routing &amp; Outbounds" width="460"> | <img src=".github/assets/screenshot-users.png" alt="Clients &amp; Quotas" width="460"> |
+| **Persian (RTL) Public Portal** | **Passkey &amp; Operator Login** |
+| <img src=".github/assets/screenshot-portal-fa.png" alt="Persian RTL Public Portal" width="460"> | <img src=".github/assets/screenshot-login.png" alt="Login Screen" width="460"> |
+
+</details>
 
 ---
 
