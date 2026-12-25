@@ -181,7 +181,7 @@ bash packaging/package-release.sh
 
 | سند | توضیح |
 | :--- | :--- |
-| [docs/roadmap/README.md](docs/roadmap/README.md) | نقشه راه کامل مهندسی (موج‌های ۰ تا ۳) |
+| [docs/roadmap/README.md](docs/roadmap/README.md) | نقشه راه کامل مهندسی (موج‌های ۰ تا ۳: هاردنینگ، Xray v26/SRR/QC، ناوگان/Smart IP Limit و ارتقای `thehole`) |
 | [RUSTOPS.md](RUSTOPS.md) | ساخت ایمیج، شبکه خصوصی و استقرار RustOps |
 | [RELEASE.md](RELEASE.md) | راه‌اندازی managed ledger، بازیابی و محدودیت‌های تست |
 | [docs/split-ip.md](docs/split-ip.md) | راهنمای Split-IP با XHTTP، TLS و REALITY |

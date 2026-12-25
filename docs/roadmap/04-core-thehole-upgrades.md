@@ -1,6 +1,19 @@
 # موج ۳ — ارتقای مشترک هسته `thehole` و پنل `Gozar` (`thehole v0.3.0` + `Gozar v0.6.0`)
 
-این موج تغییرات هماهنگ در دو مخزن `../thehole` و `gozar` را پوشش می‌دهد و روی **۴ محور سخت مهندسی شبکه** تمرکز دارد: باز کردن قفل پروتکل‌ها روی نودهای Managed، حداکثر سرعت (Zero-Copy / Brutal / GSO)، تانل حرفه‌ای ایران↔خارج (`PROXY protocol v2` / Reverse) و مخفی‌کاری ۲۰۲۶ (`ML-DSA-65` / `AmneziaWG 2.0` / Finalmaskهای جدید / `ECH`).
+این موج تغییرات هماهنگ در دو مخزن `../thehole` و `gozar` را پوشش می‌دهد (به‌علاوه ۲ پچ فوری پیش‌نیاز `thehole v0.2.1` از ممیزی upstream زوروان) و روی **۴ محور سخت مهندسی شبکه** تمرکز دارد: باز کردن قفل پروتکل‌ها روی نودهای Managed، حداکثر سرعت (Zero-Copy / Brutal / GSO)، تانل حرفه‌ای ایران↔خارج (`PROXY protocol v2` / Reverse) و مخفی‌کاری ۲۰۲۶ (`ML-DSA-65` / `AmneziaWG 2.0` / Finalmaskهای جدید / `ECH`).
+
+---
+
+## ۳.۰) پچ‌های فوری هم‌ترازی از upstream زوروان (`thehole v0.2.1` — پیش‌نیاز کم‌ریسک)
+
+در ممیزی کامیت‌های اخیر `Zurvan-Core/Zurvan` (`b0ca162` و `6742275`) در برابر `thehole` (`72b336c`)، ۵ اصلاحیه قبلاً در `thehole` اعمال شده‌اند اما **۲ باگ واقعی** هنوز در کد `thehole` باقی مانده‌اند و باید در اولین پچ هسته بسته شوند:
+
+1. **پذیرش امضای `Ed25519` برای کلاینت‌های `fp=chrome` / `safari` / `edge` در مسیر Pure-Rust REALITY (`../thehole/crates/zurvan-tls/src/reality.rs:422-430`):**
+   - **مشکل:** کلاینت‌های REALITY که فینگرپرینت uTLS مرورگرهای Chrome/Safari/Edge را تقلید می‌کنند، الگوریتم `ED25519` را در اکستنشن `signature_algorithms` پیام `ClientHello` تبلیغ نمی‌کنند، در حالی که گواهی موقت REALITY همیشه با کلید `Ed25519` امضا می‌شود. روی لینوکس با ورکر Go (`thehole-reality`) این مسیر دور زده می‌شود، اما روی **Windows، macOS، Android** و حالت Fallback بدون باینری Go، شرط `!offered.contains(&SignatureScheme::ED25519)` اتصال کلاینت را رد می‌کند.
+   - **اصلاح:** حذف فیلتر `offered` در `RealityEd25519SigningKey::choose_scheme` و فراخوانی مستقیم `self.0.choose_scheme(&[SignatureScheme::ED25519])` + افزودن تست واحد با `ClientHello` بدون `ED25519`.
+2. **معاف کردن خروجی‌های داخلی `direct` و `block` از Circuit Breaker (`../thehole/crates/zurvan-core/src/outbound.rs:150-158`):**
+   - **مشکل:** متد `OutboundManager::register_shared` برای تمام خروجی‌ها از جمله `direct` و `block` نمونه `CircuitBreaker` ثبت می‌کند. اگر چند اتصال مستقیم کاربر به مقصدهای خاموش با خطای شبکه (`ZurvanError::Io`) مواجه شوند، Breaker خروجی `direct` موقتاً باز (Trip) شده و تمام ترافیک مستقیم سالم را هم مسدود می‌کند.
+   - **اصلاح:** ثبت `CircuitBreaker` فقط برای `if tag != "direct" && tag != "block"` + تست واحد عدم Trip شدن خروجی `direct` پس از خطاهای متوالی اتصال.
 
 ---
 
@@ -105,6 +118,9 @@
 ## معیارهای پذیرش و تست
 
 - `cargo clippy --workspace --all-targets -- -D warnings` و `cargo test --workspace` در هر دو مخزن `thehole` و `gozar`.
+- تست‌های واحد پچ `thehole v0.2.1`:
+  - هندشیک موفق Pure-Rust `RealityServer` با کلاینت `fp=chrome` که `ED25519` را در `signature_algorithms` ارسال نمی‌کند.
+  - باز ماندن خروجی `direct` پس از خطاهای متوالی `Io` بدون ثبت یا Trip شدن `CircuitBreaker`.
 - اجرای تست ایزوله `tests/lifecycle.py` با `GOZAR_XRAY` (نسخه `26.12.22`) برای:
   - VLESS + REALITY + ML-DSA-65 + `xtls-rprx-vision` + `splice()`
   - Hysteria 2 و AnyTLS در حالت Managed Ledger (سهمیه، ریووک، بازیابی)

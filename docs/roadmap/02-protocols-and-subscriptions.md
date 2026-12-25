@@ -79,7 +79,7 @@
    - اکشن‌ها:
      - اجبار فرمت خروجی (`raw`, `base64`, `xray`, `singbox`, `clash`)
      - فیلتر کردن پروتکل/ترنسپورت ناسازگار (مثلاً حذف XHTTP/Finalmask برای کلاینت قدیمی)
-     - برگرداندن پروفایل اطلاع‌رسانی (`respond_with_remark`) برای کاربر منقضی/محدودشده به‌جای ۴۰۴ خام
+     - برگرداندن پروفایل اطلاع‌رسانی چندفرمتی (`respond_with_remark` / `Sub Notice`) برای کاربر منقضی، حجم‌تمام یا محدودشده توسط Smart IP Limit به‌جای خطای خام یا لینک شکسته — با پشتیبانی یکسان در همه فرمت‌ها (`raw`/`base64` لینک `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443` با عنوان درصد-کدگذاری‌شده، `xray` JSON، `singbox` JSON و `clash`/`mihomo` YAML) و متغیرهای پویا مثل `{minutes}` برای شمارش معکوس رفع محدودیت.
      - اعمال `Host Mapper` (تغییر remark یا پارامترهای Host متناسب با هر کلاینت بدون تکثیر Host)
 2. **هدرهای استاندارد کلاینت‌های ۲۰۲۶ در `subscriptions.rs`:**
    - افزودن تنظیمات در `SubSettings`:
@@ -94,6 +94,21 @@
 
 ---
 
+## ۱.۵) داشبورد و موتور کنترل کیفیت مسیر و پروتکل‌ها (Quality Control & Path Analytics)
+
+الهام‌گرفته از ممیزی آپدیت `quality_control` دیدوان (`6567551`)، بازطراحی‌شده مطابق معماری چندنودی و سیستم طراحی ۵ رنگ Ledger در `DESIGN.md`:
+
+1. **اندپوینت تحلیلی `GET /api/v1/traffic/quality-control?window=24h|7d|30d`:**
+   - **تفکیک مسیر (`Tunnel vs Direct`):** محاسبه حجم، درصد سهم و روند ساعتی/روزانه ترافیک عبوری از مسیرهای تانل/رله/ورکر در برابر اتصال مستقیم.
+   - **سهم لوکیشن و نودها:** جدول عملکرد هر نود و هر کشور (`country_code`) شامل ترافیک دوره، سهم درصدی، کانکشن‌های فعال، مصرف CPU/RAM و وضعیت سلامت.
+   - **سهم پروتکل و ترنسپورت:** رتبه‌بندی ترکیب‌های `protocol + transport` (مثلاً `VLESS + REALITY`, `VLESS + XHTTP Split-IP`, `Hysteria 2`, `VLESS + Worker WSS`) بر اساس حجم مصرفی واقعی.
+   - **شناسایی اینباندهای فعالِ بدون مصرف (`Unused Enabled Inbounds`):** فهرست کردن اینباندهایی که `enabled = true` هستند اما در بازه انتخابی ترافیک صفر داشته‌اند (نشانه کلیدی فیلتر شدن پورت/SNI یا خطای کانفیگ).
+   - **شاخص‌های کاربری:** نسبت کاربران فعال در بازه به کل کاربران فعال، کاربران آنلاین لحظه‌ای و میانگین مصرف هر کاربر فعال.
+2. **رابط کاربری `QualityControlPage` (یا تب تحلیلی یکپارچه در `Overview` / `Nodes`):**
+   - پیاده‌سازی строго با کامپوننت‌های مجاز `AGENTS.md` (**Apache ECharts** برای نمودار روند `Tunnel vs Direct`، **Tremor** برای کارت‌های KPI با `NumberFlow` و `tabular-nums`، و **TanStack Table** برای جداول نود/پروتکل/اینباندهای بدون مصرف) و پالت دقیق ۵ رنگ (`#1D1D1D`, `#007BB5`, `#6E6E6E`, `#F08700`, `#FDFDFD`).
+
+---
+
 ## معیارهای پذیرش و تست
 
 - تست‌های واحد در `crates/didvan-server/src/share_uri.rs`:
@@ -105,3 +120,5 @@
   - اعمال SRR بر اساس User-Agent و بازگشت هدرهای `routing`، `ping-type` و `hide-settings`.
   - مسدود شدن `/api/v1/auth/login` روی دامنه `sub_only_hosts` در حالی که `/sub/{token}` پاسخ `200` می‌دهد.
   - تولید صحیح `[observatory]` و `no_response_fallback` در خروجی `/api/v1/config/synthesize`.
+  - بازگشت صحیح پروفایل اطلاع‌رسانی `Sub Notice` با جایگذاری `{minutes}` در هر ۴ فرمت `base64`، `xray`، `singbox` و `clash`.
+  - دقت محاسبات `/api/v1/traffic/quality-control` در تفکیک `tunnel_bytes`، `direct_bytes` و شمارش `unused_enabled_inbounds_count`.

@@ -179,7 +179,7 @@ See [tests/lifecycle.py](tests/lifecycle.py) for `GOZAR_SOAK_SECONDS`, `GOZAR_SO
 
 | Document | Description |
 | :--- | :--- |
-| [docs/roadmap/README.md](docs/roadmap/README.md) | Engineering roadmap (Waves 0–3: Hardening, Xray v26/SRR, Fleet/Agent, `thehole` upgrades) |
+| [docs/roadmap/README.md](docs/roadmap/README.md) | Engineering roadmap (Waves 0–3: Hardening, Xray v26/SRR/QC, Smart IP Limit/Fleet/Agent, `thehole` upgrades) |
 | [RUSTOPS.md](RUSTOPS.md) | Image builds, private networking, persistent storage, and remote edge fleet |
 | [RELEASE.md](RELEASE.md) | Managed ledger setup, accounting recovery, REALITY worker, and qualification limits |
 | [docs/split-ip.md](docs/split-ip.md) | Split-IP with XHTTP, TLS, or REALITY |

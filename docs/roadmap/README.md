@@ -2,7 +2,7 @@
 
 این مجموعه، نقشه راه جامع مهندسی پس از ریلیز `v0.3.0` (`c36f90a`) و کامیت `074152e` (شامل Unified Ledger Routing/Outbounds با اسکوپ نود و مایگریشن `0025_routing_outbound_node_scopes.sql`) را برای ارتقای **امنیت، مقیاس‌پذیری، سرعت، تانل ایران↔خارج، اتصال مستقیم، مخفی‌کاری (Anti-DPI) و مدیریت ناوگان** مشخص می‌کند.
 
-تمام موارد این سند بر اساس ممیزی مستقیم سورس کد `gozar` و `../thehole` و مقایسه با نسخه‌های ۲۰۲۶ (`Xray-core v26.12.22`، `sing-box v1.15`، `Mihomo v1.19.36`، `Remnawave v3.4`، `PasarGuard v5.6`، `3X-UI v3.13`، `S-UI v1.7`، `AmneziaWG 2.0`، `TrustTunnel v1.3`، کلاینت `Happ` و محدودیت‌های Cloudflare Worker/CDN) تدوین شده‌اند.
+تمام موارد این سند بر اساس ممیزی مستقیم سورس کد `gozar` و `../thehole`، بررسی کامیت‌به‌کامیت آپدیت‌های upstream (`Zurvan v0.1.1+` تا `1f04cdc` و `Didvan v0.1.1+` تا `81f6ed3`) و مقایسه با نسخه‌های ۲۰۲۶ (`Xray-core v26.12.22`، `sing-box v1.15`، `Mihomo v1.19.36`، `Remnawave v3.4`، `PasarGuard v5.6`، `3X-UI v3.13`، `S-UI v1.7`، `AmneziaWG 2.0`، `TrustTunnel v1.3`، کلاینت `Happ` و محدودیت‌های Cloudflare Worker/CDN) تدوین شده‌اند.
 
 ## وضعیت فعلی (Baseline)
 
@@ -16,10 +16,10 @@
 
 | موج | نسخه هدف | فایل | تمرکز اصلی | وابستگی به `thehole` |
 | :--- | :--- | :--- | :--- | :--- |
-| **موج ۰** | `v0.3.x` / پیش‌نیاز `v0.4.0` | [01-hardening-and-scale.md](01-hardening-and-scale.md) | رفع حفره‌های امنیتی، مخفی‌کاری پنل، Rate-Limit، بهینه‌سازی SQLite، رفع نشت حافظه، فونت آفلاین و اصلاح تمدید TLS | ندارد (فقط `gozar`) |
-| **موج ۱** | `v0.4.0` | [02-protocols-and-subscriptions.md](02-protocols-and-subscriptions.md) | اکسپوز طلاهای آماده `thehole` (`no_response_fallback`، `observatory`، `reverse`) + Xray v26 / Mihomo v1.19 + Clean IP/CIDR/SNI Pool + SRR و هدرهای کلاینت + جداسازی دامنه ساب + CDN/Snippets | ندارد (فقط `gozar`) |
-| **موج ۲** | `v0.5.0` | [03-fleet-agent-and-resilience.md](03-fleet-agent-and-resilience.md) | تقسیم پویا و ضد تکه‌تکه سهمیه نودها + REALITY Auto-Fallback + صف دستور ریموت `didvan-agent` + Node GeoCheck + کنترل IP Abuse کل ناوگان + بکاپ Off-Site + وب‌هوک HMAC | حداقلی (`gozar` + `didvan-agent`) |
-| **موج ۳** | `thehole v0.3.0` + `Gozar v0.6.0` | [04-core-thehole-upgrades.md](04-core-thehole-upgrades.md) | باز کردن Edge Managed برای پروتکل‌های غیر-VLESS + `PROXY protocol v2` + REALITY ML-DSA-65 + AmneziaWG 2.0 (CPS) + Vision/`splice()` + TCP Brutal & UDP GSO + Per-User Mbps + Hot-Reload بدون قطعی | تغییر مشترک (`thehole` + `gozar`) |
+| **موج ۰** | `v0.3.x` / پیش‌نیاز `v0.4.0` | [01-hardening-and-scale.md](01-hardening-and-scale.md) | رفع حفره‌های امنیتی، مخفی‌کاری پنل، Rate-Limit، بهینه‌سازی SQLite، رفع نشت حافظه، فونت آفلاین، اصلاح تمدید TLS و آپتایم زنده پنل/هسته | ندارد (فقط `gozar`) |
+| **موج ۱** | `v0.4.0` | [02-protocols-and-subscriptions.md](02-protocols-and-subscriptions.md) | اکسپوز طلاهای آماده `thehole` (`no_response_fallback`، `observatory`، `reverse`) + Xray v26 / Mihomo v1.19 + Clean IP/CIDR/SNI Pool + SRR/Sub Notice + جداسازی دامنه ساب + CDN/Snippets + داشبورد Quality Control | ندارد (فقط `gozar`) |
+| **موج ۲** | `v0.5.0` | [03-fleet-agent-and-resilience.md](03-fleet-agent-and-resilience.md) | تقسیم پویای سهمیه نودها + REALITY Auto-Fallback + صف دستور ریموت `didvan-agent` + Node GeoCheck + Smart IP Limit پایدار ناوگان + سوییچر اتمیک هسته (`SHA256SUMS`) + عیب‌یاب تانل از دید ایجنت + بکاپ Off-Site و وب‌هوک HMAC | حداقلی (`gozar` + `didvan-agent`) |
+| **موج ۳** | `thehole v0.2.1/v0.3.0` + `Gozar v0.6.0` | [04-core-thehole-upgrades.md](04-core-thehole-upgrades.md) | ۲ پچ فوری هم‌ترازی `Zurvan` (`fp=chrome` Ed25519 و معافیت `direct`/`block` از Breaker) + باز کردن Edge Managed برای غیر-VLESS + `PROXY protocol v2` + REALITY ML-DSA-65 + AmneziaWG 2.0 (CPS) + Vision/`splice()` + TCP Brutal & UDP GSO + Per-User Mbps + Hot-Reload | تغییر مشترک (`thehole` + `gozar`) |
 
 ## نمودار وابستگی و ترتیب اجرا
 
@@ -36,17 +36,20 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- |
 | **P0** | قفل `/metrics` + رفع لو رفتن `/api/v1` با `panel_path` + رفع `ip_allowlist` پشت پروکسی | ۰ | بحرانی (امنیت و مخفی‌کاری) | کم |
 | **P0** | Rate-Limit + کش/`ETag` روی `/sub/*` + حذف `fsync` per-fetch + رفع نشت `DashMap` | ۰ | بحرانی (مقیاس‌پذیری) | کم |
-| **P0** | باندل آفلاین `Geist`/`Geist Mono`/`Vazirmatn` + حذف ردپای هاردکد `Didvan` | ۰ | بالا (ایران/مخفی‌کاری) | کم |
+| **P0** | باندل آفلاین `Geist`/`Geist Mono`/`Vazirmatn` + حذف ردپای هاردکد `Didvan` + آپتایم زنده پنل/هسته | ۰ | بالا (ایران/مخفی‌کاری/پایش) | کم |
+| **P0** | پچ Pure-Rust REALITY برای `fp=chrome` (`Ed25519`) + معافیت `direct`/`block` از Circuit Breaker در `thehole` | ۳ (`v0.2.1`) | بالا (پایداری کراس‌پلتفرم هسته) | بسیار کم |
 | **P1** | خروجی `streamSettings.finalmask` + `fm=` + XUDP + `h2Params`/`x_padding` + ECH کامل + Hy2 JSON + Mihomo مدرن | ۱ | بسیار بالا | متوسط |
 | **P1** | اکسپوز `no_response_fallback` (replay بسته اول) + `observatory` + `reverse` از `thehole` | ۱ | بسیار بالا (مقاومت DPI) | کم |
 | **P1** | Clean IP/CIDR Pool + SNI Pool + Disabled Host برای Split-IP + CDN-Direct / Multi-Worker | ۱ | بسیار بالا (ایران) | متوسط |
-| **P1** | SRR (قوانین پاسخ سابسکریپشن) + هدرهای `routing` / `ping-type` / `hide-settings` + جداسازی دامنه ساب | ۱ | بالا | متوسط |
+| **P1** | SRR + پروفایل اطلاع‌رسانی چندفرمتی (`Sub Notice`) + هدرهای `routing` / `ping-type` / `hide-settings` + جداسازی دامنه ساب | ۱ | بالا | متوسط |
+| **P1** | داشبورد کنترل کیفیت مسیر و پروتکل (`Quality Control`: سهم Tunnel/Direct، لوکیشن، اینباندهای بدون مصرف) | ۱ | بالا (تشخیص سریع فیلترینگ) | متوسط |
+| **P1** | Smart IP Limit پایدار در SQLite (کل ناوگان + آستانه ترافیک + `Temp Ban`/`Cooldown` + `Sub Notice`) | ۲ | بسیار بالا (ضد اشتراک اکانت) | متوسط |
 | **P1** | باز کردن Managed Edge برای Hysteria 2 / AnyTLS / TUIC / WireGuard | ۳ | بسیار بالا (معماری) | بالا |
 | **P1** | تقسیم پویای سهمیه بین نودها (Dynamic Water-Filling Lease) | ۲ | بسیار بالا (UX واقعی) | متوسط |
 | **P1** | `PROXY protocol v2` + REALITY ML-DSA-65 + REALITY Auto-Fallback (`spare_targets`) | ۲ و ۳ | بسیار بالا (تانل و stealth) | متوسط |
 | **P2** | AmneziaWG 2.0 (`I1–I5` CPS + `S3/S4` + `H1–H4` range) + TCP Brutal + UDP GSO + Vision/`splice()` | ۳ | بالا (سرعت و موبایل) | بالا |
-| **P2** | صف دستور ریموت در `didvan-agent` + Node GeoCheck + چک NTP/BBR/kTLS + بکاپ Off-Site (R2/S3/Telegram) | ۲ | بالا (عملیات ناوگان) | متوسط |
-| **P2** | Per-User Mbps Limit + Fleet IP-Abuse Control + HMAC Webhooks + Hot-Reload بدون قطعی | ۲ و ۳ | بالا | متوسط |
+| **P2** | صف دستور ریموت `didvan-agent` + سوییچر اتمیک هسته (`SHA256SUMS`) + عیب‌یاب تانل از دید ایجنت + GeoCheck + بکاپ Off-Site | ۲ | بالا (عملیات ناوگان) | متوسط |
+| **P2** | وضعیت و توزیع ۱-کلیکی Rule-Setهای ایران + Per-User Mbps Limit + HMAC Webhooks + Hot-Reload بدون قطعی | ۲ و ۳ | بالا | متوسط |
 
 ## خط قرمزها — چیزهایی که عمداً اضافه نمی‌شوند (Anti-Bloat)
 
@@ -57,6 +60,8 @@ flowchart LR
 4. **بازنویسی تانل‌های خام سرور-به-سرور (`Backhaul` / `Paqet` / `Waterwall`) داخل `thehole`:** راه درست، سازگاری کامل با آن‌ها از طریق `PROXY protocol v2` + `Reverse Tunnel` + `Relay Chain` است.
 5. **پروتکل‌های قدیمی و کم‌بازده (`OpenVPN`, `MTProto`) داخل هسته.**
 6. **اصلاحیه MPTCP پیش‌فرض Xray `v26.10.31`:** آن آسیب‌پذیری مربوط به Go 1.24+ بود؛ `thehole` با Rust/tokio است و MPTCP را به‌صورت پیش‌فرض فعال نمی‌کند.
+7. **نصب خودکار نود با پسورد SSH از داخل وب‌پنل (`POST /api/v1/nodes/auto-install` در دیدوان):** ذخیره موقت پسورد `root` در `/tmp`، اتصال با `StrictHostKeyChecking=no` (آسیب‌پذیر در برابر MITM) و اجرای باینری بدون تایید چک‌سام، سطح حمله RCE کل ناوگان را باز می‌کند. روش امن همان تک‌خطی Bootstrap با توکن اسکوپ‌دار `edge:<node_id>` و IP Pinning است.
+8. **درخواست‌های تزئینی از سرور پنل به سرویس‌های بیرونی (`GET /api/v1/system/github-stars` در دیدوان):** ایجاد ترافیک خروجی دائمی از سرور پنل به `api.github.com` خلاف اصول مخفی‌کاری (Stealth) روی سرورهای ایران است و در شبکه‌های ایزوله باعث کندی و تایم‌اوت می‌شود.
 
 ## قوانین مشترک اجرای تمام موج‌ها
 

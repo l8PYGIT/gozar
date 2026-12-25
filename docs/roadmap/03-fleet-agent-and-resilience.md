@@ -69,15 +69,20 @@
 
 ---
 
-## ۲.۵) کنترل اشتراک‌گذاری اکانت در کل ناوگان (Fleet IP-Abuse) و هشدار Spike
+## ۲.۵) سیاست هوشمند و پایدار محدودیت IP در کل ناوگان (Fleet Smart IP-Limit) و هشدار Spike
 
-1. **Fleet-Wide Active IP Aggregation:**
-   - ایجنت‌ها در heartbeat، لیست هش‌شده/خلاصه `(user_id -> unique_client_ips)` فعال در ۵ دقیقه اخیر را گزارش دهند.
-   - کنترلر مجموع IPهای هم‌زمان یک کاربر را در کل نودها تجمیع کند.
-   - اگر تعداد IPهای هم‌زمان از `user.ip_limit` (با حاشیه تحمل کوتاه برای تعویض آنتن موبایل، مثلاً ۲ پنجره متوالی) عبور کرد:
-     - ثبت هشدار `user_ip_abuse` با Cooldown
-     - گزینه قابل تنظیم: فقط هشدار | ارسال دستور `kill_session` روی سشن‌های قدیمی‌تر | تعلیق موقت.
-2. **هشدار مصرف ناگهانی (Traffic Spike / Burst Alert):**
+الهام‌گرفته از UX سیاست IP Limit دیدوان (`6567551`) با **حذف کامل باگ نگهداری وضعیت در RAM (`OnceLock<Mutex>`)** که هنگام ری‌استارت پنل کاربران را برای همیشه در حالت `suspended` قفل می‌کرد:
+
+1. **تجمیع IP فعال در کل ناوگان + آستانه حذف خطای کاذب:**
+   - ایجنت‌ها در heartbeat، خلاصه `(user_id -> [(client_ip, window_bytes)])` فعال در پنجره تشخیص (`detection_window_secs`، پیش‌فرض `180s`) را گزارش دهند و کنترلر آن‌ها را با سشن‌های نود محلی تجمیع کند.
+   - یک IP فقط زمانی جزو سهمیه هم‌زمان شمرده شود که مصرفش در پنجره از `min_active_traffic_mb` (مثلاً پیش‌فرض قابل تنظیم `50MB` یا `100MB`) عبور کرده باشد تا سوییچ سریع موبایل دیتا ↔ وای‌فای یا Background Prefetch کلاینت‌ها باعث بن کاذب نشود.
+2. **ذخیره‌سازی ضدکرش در SQLite (نه در RAM) + اکشن‌های ترکیبی:**
+   - ذخیره وضعیت محدودیت موقت در SQLite (`ip_ban_until`, `ip_cooldown_until`, `pre_ban_status`) تا در صورت ری‌استارت یا کرش پنل، آزادسازی خودکار (`auto-unban`) و بازگشت به وضعیت قبلی ۱۰۰٪ تضمین شود.
+   - سیاست قابل تنظیم در `PanelSettingsPage` (`GET/PUT /api/v1/system/ip-limit-policy`):
+     - `default_ip_limit` (وقتی `user.ip_limit == 0` است یا سقف پیش‌فرض گروه)
+     - `min_active_traffic_mb`, `detection_window_secs`, `ban_minutes`, `cooldown_minutes` (جلوگیری از Flapping و بن‌های پیاپی)
+     - `action`: `kill_excess` | `temp_ban` | `sub_notice` | `both` (`temp_ban` + نمایش پیام شمارش معکوس `{minutes}` در تمام فرمت‌های سابسکریپشن + ثبت هشدار `user_ip_abuse`).
+3. **هشدار مصرف ناگهانی (Traffic Spike / Burst Alert):**
    - تنظیم آستانه در پنل (مثلاً مصرف بیش از `X` گیگابایت توسط یک کاربر در ۱۰ دقیقه).
    - تریگر هشدار `user_traffic_spike` جهت شناسایی سریع لینک‌های لورفته.
 
@@ -90,15 +95,34 @@
      - **S3-Compatible / Cloudflare R2** (بدون وابستگی سنگین، با امضای SigV4 مستقیم روی `reqwest`)
      - **Telegram Bot `sendDocument`** به چت/کانال خصوصی ادمین (با چک سقف ۵۰MB تلگرام)
    - همراه با retention تعداد بکاپ‌های نگهداری‌شده و تست یک‌کلیکی اتصال.
-2. **زمان‌بندی آپدیت خودکار GeoSite / GeoIP:**
-   - پشتیبانی از URLهای قابل تنظیم (شامل لیست‌های به‌روز ایران مثل `Iran-v2ray-rules`) با کرون هفتگی/روزانه + ارسال فرمان `refresh_geofiles` به همه نودهای آنلاین.
+2. **کاتالوگ، وضعیت و توزیع خودکار GeoSite / GeoIP و Rule-Setهای ایران:**
+   - نمایش وضعیت دقیق هر Rule-Set در صفحه Unified Ledger Routing (`installed`, `rule_count`, `updated_at`) با پریست ۱-کلیکی لیست‌های ایران (`Iran-v2ray-rules`: مسدودسازی تبلیغات، فیشینگ/بدافزار، مستقیم/مسدود کردن دامنه‌های `.ir` و IPهای ایران).
+   - کامپایل اتمیک به فرمت `.zrs` و توزیع خودکار به تمام نودهای Edge از طریق فرمان `refresh_geofiles` (رفع نقص `smart_routing.rs` دیدوان که فایل‌ها را فقط در `cwd/rulesets` سرور پنل می‌نوشت و نودهای ریموت را بی‌نصیب می‌گذاشت) + کرون روزانه/هفتگی قابل تنظیم.
 3. **Outbound Webhooks با امضای HMAC-SHA256:**
    - برای اتصال تمیز ربات فروش یا پنل بیلینگ خارجی بدون آلوده کردن Gozar:
      - رویدادها: `user.created`, `user.expired`, `user.limited`, `user.near_expiry`, `user.ip_abuse`, `user.traffic_spike`, `node.offline`, `node.recovered`, `node.quota_warning`, `reality.swapped`.
      - هدرهای امضا: `X-Gozar-Event`, `X-Gozar-Timestamp`, `X-Gozar-Signature: sha256=<hmac>`.
      - صف ارسال با Retry نمایی (۳ تلاش) و لاگ وضعیت آخرین ارسال.
-4. **ارتقای `/api/v1/system/version`:**
-   - افزودن `git_sha` و `build_timestamp` در زمان کامپایل (`build.rs`) + اندپوینت اختیاری بررسی آخرین ریلیز GitHub (با کش ۶ ساعته، بدون شکست در محیط آفلاین).
+4. **ارتقای `/api/v1/system/version` و سوییچر اتمیک و تاییدشده نسخه هسته (`thehole` + `thehole-reality`):**
+   - افزودن `git_sha`، `build_timestamp` و `panel_uptime_secs` به `/api/v1/system/version`.
+   - سوییچر/آپدیتر اختیاری هسته از ریپوی رسمی `theholecore/thehole` (فقط با درخواست دستی اپراتور، بدون ترافیک پس‌زمینه ناخواسته):
+     - دانلود آرشیو ریلیز منطبق با معماری سرور (`x86_64` / `aarch64`) **به همراه فایل `SHA256SUMS`** و تایید اجباری هش SHA-256 پیش از استخراج (رفع نقص Supply-Chain در `zurvan_switch` دیدوان).
+     - استخراج هم‌زمان هر دو باینری `zurvan` و ورکر همراه `thehole-reality`، اجرای تست سلامت `--version` روی باینری جدید، تهیه بکاپ `.bak`، جابه‌جایی اتمیک (`rename`) و **Rollback خودکار** هر دو باینری اگر `supervisor.restart()` یا healthcheck پس از استارت شکست خورد.
+     - امکان ارسال فرمان ارتقای مشابه (`switch_core_version { tag, sha256 }`) به نودهای Edge از طریق `pending_commands`.
+
+---
+
+## ۲.۷) مولد کانفیگ و عیب‌یاب دوطرفه تانل بین نودها (Tunnel Wizard & Agent-Side Probe)
+
+جایگزین مهندسی‌شده و امن برای `tunnels.rs` دیدوان (بدون ذخیره پسورد SSH در پنل و بدون خطای کاذب پروب از سرور پنل):
+
+1. **مولد قالب آماده تانل ایران ↔ خارج:**
+   - تولید کانفیگ و دستورات آماده راه‌اندازی برای حامل‌های مرسوم (`Backhaul`, `WatTunnel`, `BackPack`, `C-Tunnel`, `Rathole`, `WireGuard`, `HAProxy`) در کنار تانل بومی `thehole` (`Reverse Tunnel` / `XHTTP + REALITY`) بر اساس IP، پورت و ترنسپورت نود مبدا و مقصد.
+2. **پروب واقعی از دید ایجنت نود مبدا (`probe_tunnel_target` در `pending_commands`):**
+   - به‌جای اینکه سرور پنل مستقیماً به پورت تانل `TcpStream::connect` بزند (که وقتی پنل روی سرور سوم است یا فایروال مقصد فقط به IP نود ایران اجازه می‌دهد خطای کاذب می‌دهد)، دستور تست اتصال به `didvan-agent` نود مبدا فرستاده می‌شود تا:
+     - هم شنود پورت ورودی محلی (`127.0.0.1:listen_port`) روی نود مبدا بررسی شود؛
+     - هم دسترسی و RTT واقعی از **نود مبدا به `dst_ip:target_port`** اندازه‌گیری شود.
+   - نمایش وضعیت دقیق (`Active` / `Degraded` / `Error`) به همراه راهنمای عیب‌یابی دوزبانه (فایروال `ufw`/`nftables`، باز بودن UDP/ICMP، یا خاموش بودن سرویس حامل روی مبدا).
 
 ---
 
@@ -108,3 +132,5 @@
 - تست یکپارچه برای `AgentSyncResponse.pending_commands` و گزارش اختلاف ساعت NTP (>۱۰ ثانیه ← تولید هشدار `node_clock_drift`).
 - تست واحد برای امضای `X-Gozar-Signature` وب‌هوک HMAC و تست Retry در صورت `500`.
 - تست یکپارچه برای REALITY Auto-Fallback با یک سرور mock محلی که عمداً fail می‌شود و جابه‌جایی به `spare_targets[0]` را تایید می‌کند.
+- تست پایداری Smart IP Limit پس از ری‌استارت سرویس پنل: کاربری که تحت `temp_ban` قرار گرفته، پس از ری‌استارت پروسه سرور و گذشت `ban_minutes` به‌صورت خودکار به وضعیت `active` برگردد و در طول بن پیام `Sub Notice` دریافت کند.
+- تست واحد برای سوییچر هسته: رد شدن آرشیو با `SHA256` نامعتبر و Rollback خودکار به باینری `.bak` در صورت خروج غیرصفر باینری جدید.

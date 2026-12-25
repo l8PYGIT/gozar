@@ -115,6 +115,18 @@
 
 ---
 
+## ۰.۸) نمایش آپتایم زنده پنل و هسته در کنار آپتایم سرور (Live Panel & Core Uptime)
+
+### مشکل فعلی در کد
+- در `crates/didvan-server/src/state.rs` و `routes/system.rs` (`system_version`)، زمان شروع پروسه پنل (`started_at: Instant`) ثبت نمی‌شود و در `OverviewPage` فقط آپتایم سیستم‌عامل هاست نمایش داده می‌شود؛ اپراتور متوجه ری‌استارت ناگهانی سرویس پنل یا ری‌استارت اخیر هسته `thehole` نمی‌شود.
+
+### تغییرات مهندسی
+- افزودن `pub started_at: Instant` به `AppState` در `crates/didvan-server/src/state.rs`.
+- برگرداندن `panel_uptime_secs: state.started_at.elapsed().as_secs()` در `/api/v1/system/version` (کاملاً محلی و بدون هیچ درخواست خارجی به GitHub).
+- نمایش هم‌زمان **آپتایم سرور (Host)**، **آپتایم پنل (Panel)** و **آپتایم هسته (`status.health.uptime_secs`)** با فونت `Geist Mono` (`tabular-nums`) در نوار وضعیت `OverviewPage.tsx`.
+
+---
+
 ## معیارهای پذیرش و تست (Verification Gate)
 
 - تست یکپارچه در `crates/didvan-server/tests/api_flow.rs`:
@@ -122,5 +134,6 @@
   2. درخواست به `/api/v1/users` وقتی `panel_path = "/ops-secret"` است ← `404`، ولی `/ops-secret/api/v1/users` ← معتبر.
   3. ارسال ۶۱ درخواست سریع به `/sub/{token}` ← دریافت `429` + `Retry-After`.
   4. ارسال درخواست دوم به `/sub/{token}` با `If-None-Match` ← `304 Not Modified`.
-  5. بررسی DevTools / شبکه در مرورگر: صفر درخواست به `fonts.googleapis.com` یا `fonts.gstatic.com`.
+  5. بررسی DevTools / شبکه در مرورگر: صفر درخواست به `fonts.googleapis.com`، `fonts.gstatic.com` یا `api.github.com` در بارگذاری پیش‌فرض پنل.
+  6. بررسی `/api/v1/system/version` و صفحه Overview: نمایش دقیق `panel_uptime_secs` و آپتایم هسته در کنار آپتایم سیستم‌عامل.
 - اجرای `pnpm --dir web run build && cargo clippy --offline --workspace --all-targets -- -D warnings && cargo test --offline --workspace`.
