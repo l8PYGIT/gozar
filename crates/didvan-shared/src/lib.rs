@@ -669,6 +669,18 @@ pub struct PublicSubPortalData {
     pub online_nodes: u32,
     pub sub_url: String,
     pub uris: Vec<ShareUriItem>,
+    #[serde(default)]
+    pub profile_title: String,
+    #[serde(default)]
+    pub support_url: String,
+    #[serde(default)]
+    pub profile_web_page_url: String,
+    #[serde(default)]
+    pub announce: String,
+    #[serde(default)]
+    pub device_limit: i32,
+    #[serde(default)]
+    pub registered_devices: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

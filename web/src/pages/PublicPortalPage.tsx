@@ -9,6 +9,8 @@ import {
   Download,
   ExternalLink,
   Globe2,
+  Megaphone,
+  MessageCircle,
   QrCode,
   RefreshCw,
   Search,
@@ -19,7 +21,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { QRCodeSVG } from "qrcode.react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Drawer } from "vaul";
 import { useI18n } from "@/lib/i18n";
@@ -255,6 +257,13 @@ export function PublicPortalPage({ token }: { token: string }) {
     enabled: token.trim().length > 0,
   });
 
+  useEffect(() => {
+    const title = data?.profile_title?.trim();
+    if (title) {
+      document.title = title;
+    }
+  }, [data?.profile_title]);
+
   const protocols = useMemo(() => {
     if (!data) return [];
     const unique = new Set(data.uris.map((u) => u.protocol.toLowerCase()));
@@ -342,6 +351,10 @@ export function PublicPortalPage({ token }: { token: string }) {
   const alertMsg = statusAlertMessage(data.status);
   const statusTone = data.status === "active" ? "blue" : "orange";
   const barColor = data.status !== "active" || usagePct > 85 ? "#F08700" : "#007BB5";
+  const brandTitle = data.profile_title?.trim() || "Gozar Subscription";
+  const supportUrl = data.support_url?.trim() || "";
+  const webPageUrl = data.profile_web_page_url?.trim() || "";
+  const announceText = data.announce?.trim() || "";
 
   const copySubLink = async () => {
     const ok = await copyToClipboard(activeFormatUrl);
@@ -408,11 +421,33 @@ export function PublicPortalPage({ token }: { token: string }) {
                 </h1>
                 <Badge tone={statusTone}>{formatLabel(data.status)}</Badge>
               </div>
-              <p className="text-xs text-[#6E6E6E]">Zurvan Subscription Cockpit</p>
+              <p className="text-xs text-[#6E6E6E] truncate">{brandTitle}</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {webPageUrl && (
+              <a
+                href={webPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#6E6E6E] hover:bg-[#7D7D7D] px-3 text-xs font-medium text-[#FDFDFD] transition-[background-color] duration-150"
+              >
+                <Globe2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Website
+              </a>
+            )}
+            {supportUrl && (
+              <a
+                href={supportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#6E6E6E] hover:bg-[#7D7D7D] px-3 text-xs font-medium text-[#FDFDFD] transition-[background-color] duration-150"
+              >
+                <MessageCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Support
+              </a>
+            )}
             <Button
               size="sm"
               variant="secondary"
@@ -433,6 +468,15 @@ export function PublicPortalPage({ token }: { token: string }) {
             </Button>
           </div>
         </motion.header>
+
+        {announceText && (
+          <motion.div variants={STAGGER_ITEM}>
+            <div className="flex items-start gap-2.5 rounded-xl bg-[#242424] border border-[#007BB5] px-4 py-3 text-xs text-[#FDFDFD]">
+              <Megaphone className="h-4 w-4 shrink-0 text-[#007BB5] mt-0.5" strokeWidth={1.75} />
+              <p className="leading-relaxed break-words">{announceText}</p>
+            </div>
+          </motion.div>
+        )}
 
         {alertMsg && (
           <motion.div variants={STAGGER_ITEM}>
@@ -549,7 +593,7 @@ export function PublicPortalPage({ token }: { token: string }) {
               </Button>
             </div>
 
-            {splitCount > 0 && <p className="text-xs text-[#BDBDBD]">Split-IP · Xray JSON / TheHole TOML</p>}
+            {splitCount > 0 && <p className="text-xs text-[#FDFDFD]/75">Split-IP · Xray JSON / TheHole TOML</p>}
             <div className="flex flex-wrap gap-1 rounded-lg bg-[#161616] p-1 border border-[#6E6E6E]/25">
               {FORMAT_OPTIONS.filter((opt) => opt.key === "xray" ? splitCount > 0 : !onlySplit || !["singbox","clash"].includes(opt.key)).map((opt) => {
                 const active = selectedFormat === opt.key;

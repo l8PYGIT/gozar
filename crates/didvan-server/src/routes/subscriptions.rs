@@ -507,7 +507,19 @@ pub async fn public_portal_data(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| crate::share_uri::authority_host(&host), crate::share_uri::authority_host);
-    let uris = if state.db.device_limit(sub.id).await? > 0 { Vec::new() } else { build_share_uris(&host, None, &sub, &inbounds, &bindings) };
+    let raw_dev_limit = state.db.device_limit(sub.id).await?;
+    let device_limit = i32::try_from(raw_dev_limit).unwrap_or(0);
+    let registered_devices = if device_limit > 0 {
+        state.db.registered_device_count(sub.id).await?
+    } else {
+        0
+    };
+    let uris = if device_limit > 0 {
+        Vec::new()
+    } else {
+        build_share_uris(&host, None, &sub, &inbounds, &bindings)
+    };
+    let sub_settings = load_sub_settings(&state).await;
     let reset_strategy = state
         .db
         .get_user_by_id(sub.id)
@@ -526,6 +538,12 @@ pub async fn public_portal_data(
         online_nodes,
         sub_url: format!("{scheme}://{full_host}/sub/{token}"),
         uris,
+        profile_title: sub_settings.profile_title,
+        support_url: sub_settings.support_url,
+        profile_web_page_url: sub_settings.profile_web_page_url,
+        announce: sub_settings.announce,
+        device_limit,
+        registered_devices,
     }))
 }
 

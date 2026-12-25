@@ -574,6 +574,12 @@ export interface PublicSubPortalData {
   online_nodes: number;
   sub_url: string;
   uris: ShareUriItem[];
+  profile_title?: string;
+  support_url?: string;
+  profile_web_page_url?: string;
+  announce?: string;
+  device_limit?: number;
+  registered_devices?: number;
 }
 
 export const proxyApi = {

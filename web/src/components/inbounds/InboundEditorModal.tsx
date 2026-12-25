@@ -1,5 +1,4 @@
 import { useInboundTargets } from "@/components/fleet";
-import Editor from "@monaco-editor/react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
@@ -15,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { Button, InlineAlert, Input } from "@/components/ui/primitives";
@@ -30,6 +29,8 @@ import {
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { EASE_OUT, SPRING_RAIL } from "@/lib/motion";
+
+const MonacoCodeEditor = lazy(() => import("@/components/monaco-code-editor"));
 
 export const ALL_PROTOCOLS = [
   { id: "vless", label: "VLESS" },
@@ -2883,25 +2884,27 @@ export function InboundEditorModal({
                           <div className="text-xs text-[#F08700]">{rawJsonError}</div>
                         )}
                         <div className="overflow-hidden rounded-lg border border-[#6E6E6E]/25 bg-[#161616]">
-                          <Editor
-                            height="300px"
-                            language={advancedSubTab === "toml" ? "ini" : "json"}
-                            theme="vs-dark"
-                            value={rawDraft ?? advancedEditorValue}
-                            onChange={(val) => {
-                              if (advancedSubTab !== "toml") {
-                                setRawDraft(val ?? "");
-                              }
-                            }}
-                            options={{
-                              readOnly: advancedSubTab === "toml",
-                              minimap: { enabled: false },
-                              fontSize: 12,
-                              fontFamily: "Geist Mono, monospace",
-                              scrollBeyondLastLine: false,
-                              lineNumbersMinChars: 3,
-                            }}
-                          />
+                          <Suspense fallback={<div className="h-[300px] w-full animate-pulse bg-[#161616]" />}>
+                            <MonacoCodeEditor
+                              height="300px"
+                              language={advancedSubTab === "toml" ? "ini" : "json"}
+                              theme="vs-dark"
+                              value={rawDraft ?? advancedEditorValue}
+                              onChange={(val) => {
+                                if (advancedSubTab !== "toml") {
+                                  setRawDraft(val ?? "");
+                                }
+                              }}
+                              options={{
+                                readOnly: advancedSubTab === "toml",
+                                minimap: { enabled: false },
+                                fontSize: 12,
+                                fontFamily: "Geist Mono, monospace",
+                                scrollBeyondLastLine: false,
+                                lineNumbersMinChars: 3,
+                              }}
+                            />
+                          </Suspense>
                         </div>
                       </div>
                     )}

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, InlineAlert } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
 import {coresQuery} from "@/lib/cores";
-import { getBasePath,api, apiFetch, opsApi, proxyApi, type NodeRecord } from "@/lib/api";
+import { api, apiFetch, opsApi, proxyApi, type NodeRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 interface Placement {
@@ -249,9 +249,9 @@ export function NodeAssignments({
                 : "Remote nodes support VLESS only. Confirmation follows agent sync."}
           </p>
           {owner && (
-            <a className="block underline text-[#007BB5]" href={getBasePath() + "/cores"}>
+            <div className="text-[#6E6E6E]">
               {fa ? "پروفایل متصل" : "Attached Profile"} · {owner.name}
-            </a>
+            </div>
           )}
           {!node.is_local && !fleet.writable && (
             <p className="text-[#FDFDFD]/60">

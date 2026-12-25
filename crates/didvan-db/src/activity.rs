@@ -13,6 +13,15 @@ impl Database {
         )
     }
 
+    pub async fn registered_device_count(&self, id: Uuid) -> Result<u32, DbError> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM subscription_devices WHERE user_id = ?1")
+                .bind(id.to_string())
+                .fetch_one(self.pool())
+                .await?;
+        Ok(u32::try_from(count).unwrap_or(0))
+    }
+
     pub async fn record_fetch(
         &self,
         id: Uuid,

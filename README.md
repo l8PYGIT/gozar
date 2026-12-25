@@ -162,13 +162,15 @@ docker compose up -d --build
 
 ### Edge node agent (`didvan-agent`)
 
-Generate a `Provisioning` or `Full Admin` API key in **Panel Settings → API Key Settings**, then run `didvan-agent` on each edge node:
+Register the remote node in **Nodes**, open **Connect Agent** on that node card, and issue a node-scoped `read_only` API key named `edge:<node_id>`. Run `didvan-agent` on each edge node with that key (and the node's local core token):
 
 ```bash
-./target/release/didvan-agent \
-  --controller-url https://panel.example.com:24819 \
-  --node-name eu-fra-01 \
-  --api-key dv_live_YOUR_API_KEY
+DIDVAN_CONTROLLER_URL="https://panel.example.com:24819" \
+DIDVAN_NODE_NAME="eu-fra-01" \
+DIDVAN_API_KEY="dv_live_YOUR_NODE_SCOPED_KEY" \
+DIDVAN_ZURVAN_API_URL="http://127.0.0.1:9090" \
+DIDVAN_ZURVAN_TOKEN="YOUR_32_CHAR_CORE_TOKEN" \
+./target/release/didvan-agent
 ```
 
 ### Environment variables
@@ -213,7 +215,7 @@ cargo test --workspace
 
 ```text
 crates/didvan-server/   Axum HTTP/WS control plane, RBAC/TOTP/API-key auth, ACME TLS, backup scheduler, embedded SPA
-crates/didvan-db/       SQLite WAL connection pool, sqlx migrations (0001–0004), AES-256-GCM SecretVault
+crates/didvan-db/       SQLite WAL connection pool, sqlx migrations (0001–0024), AES-256-GCM SecretVault
 crates/didvan-zurvan/   Zurvan Core process supervisor, CLI wrapper (check/doctor/keygen), REST bridge
 crates/didvan-shared/   Shared domain DTOs with ts-rs TypeScript binding generation
 crates/didvan-agent/    Lightweight authenticated edge node heartbeat daemon
