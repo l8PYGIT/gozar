@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a reproducible bug in Gozar control plane, agent, or web UI
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Send request / click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gozar & thehole versions
+      placeholder: e.g. gozar v0.3.0 (c36f90a), thehole v0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: Deployment method
+      options:
+        - Release archive (install.sh)
+        - Docker Compose / RustOps
+        - Source build
+        - Remote edge (gozar-agent)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs / screenshots
+      description: Remove all tokens, passwords, private keys, and real domains before posting.
+      render: shell

@@ -1,24 +1,138 @@
-# گذر · Gozar
+<p align="center">
+  <a href="https://github.com/l8PYGIT/gozar">
+    <img src=".github/assets/banner.png" alt="Gozar — Rust Proxy Control Plane" width="100%">
+  </a>
+</p>
 
-Public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) for [thehole](https://github.com/l8PYGIT/thehole), modified 2026-12-23 under AGPL-3.0. The panel manages access and usage. Sales, payment processing, invoicing and bot logic belong to a separate service.
+<h1 align="center">گذر · Gozar</h1>
 
-## RustOps
+<p align="center">
+  <strong>Memory-Safe Rust Proxy Control Plane &amp; Multi-Node Fleet Manager for <a href="https://github.com/l8PYGIT/thehole">thehole</a></strong>
+</p>
 
-See [the isolated vpnforgods stack guide](RUSTOPS.md) for image builds, private networking, persistent storage and deployment checks.
+<p align="center">
+  <a href="https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0">
+    <img src="https://img.shields.io/github/v/release/l8PYGIT/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
+  </a>
+  <a href="https://github.com/l8PYGIT/gozar/actions/workflows/rustops.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/l8PYGIT/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
+  </a>
+  <a href="https://www.rust-lang.org">
+    <img src="https://img.shields.io/badge/rust-edition%202024-F08700?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024">
+  </a>
+  <a href="https://github.com/l8PYGIT/thehole">
+    <img src="https://img.shields.io/badge/core-thehole%20v0.2.0-007BB5?style=flat-square" alt="Paired Core">
+  </a>
+  <a href="https://github.com/l8PYGIT/gozar/stargazers">
+    <img src="https://img.shields.io/github/stars/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="GitHub Stars">
+  </a>
+</p>
 
-[Remote fleet, offline authorization, HA and failover](RUSTOPS.md#remote-edges)
+<p align="center">
+  <strong>English</strong> · <a href="README-fa.md">فارسی</a>
+</p>
 
-[Split-IP with XHTTP, TLS or REALITY](docs/split-ip.md)
+---
 
-## Worker branch
+## Table of Contents
 
-This branch adds an optional [Cloudflare Worker over WSS](worker/README.md), included in the `v0.3.0` release built from `codex/worker-ingress`. Build `thehole` from its matching Worker branch if you enable it. The protected VLESS inbound requires TLS and a separate relay token.
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Key Features](#key-features)
+- [Quick Start](#quick-start)
+- [Paired Core Compatibility](#paired-core-compatibility)
+- [Build and Verify](#build-and-verify)
+- [Documentation &amp; Roadmap](#documentation--roadmap)
+- [Security &amp; Contributing](#security--contributing)
+- [License &amp; Attribution](#license--attribution)
 
-## Release
+---
 
-[Download v0.3.0](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) for Linux x86_64. Read [setup, recovery and release limits](RELEASE.md) before testing. Use the compatible [thehole v0.2.0](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) core with this release. Set `THEHOLE_LEDGER` to enable managed quotas and time-limited permissions. Managed VLESS includes a Linux REALITY worker tested with Xray 26.12.22 over raw TCP. Check the release record for qualification status and field testing limits.
+## Overview
 
-## Build and verify
+**Gozar** (`گذر`) is a self-hosted, memory-safe control plane built in **Rust** (`axum`, `tokio`, `sqlx` SQLite WAL) with an embedded **React 19 + TypeScript + Vite** web interface. It manages users, traffic quotas, multi-node edge fleets, unified routing/outbounds, hosts, subscriptions, and Cloudflare Worker WSS relays on top of the paired [**thehole**](https://github.com/l8PYGIT/thehole) proxy core.
+
+> **Design Boundary:** Gozar strictly focuses on access control, fleet orchestration, routing, and accounting. Sales, billing, balances, payment processing, and shop bots belong in an external service consuming the scoped Provisioning API.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Client Apps / Portal"] -->|"HTTPS /sub &amp; /portal"| P["Gozar Control Plane"]
+    U -->|"WSS / XHTTP / REALITY"| E["Edge Nodes (thehole + gozar-agent)"]
+    CF["Cloudflare Worker (optional WSS)"] -->|"Origin TLS + Header Auth"| E
+    P <-->|"Lease Sync &amp; Ledger Snapshots"| E
+    P --- DB[("SQLite WAL + AES-256-GCM Vault")]
+    E --- LD[("THEHOLE_LEDGER (SQLite)")]
+```
+
+---
+
+## Key Features
+
+### Fleet, Accounting &amp; Resilience
+- **Managed SQLite Ledger (`THEHOLE_LEDGER`):** Crash-safe, time-limited authorization leases with atomic reservation, confirmation, unsettled-byte tracking, and policy chain validation.
+- **Multi-Node Edge Fleet:** Remote `gozar-agent` with source-IP/CIDR pinning (`allowed_ips_json` + `agent.ip_rejected` audit), in-card `edge:<node_id>` key lifecycle with 1-click rotation, and offline fail-closed lease expiration.
+- **Staged Rollouts &amp; Route Probes:** Safe rollout reviews, route health checks, and cooldown-protected alert dispatching (`node_offline`, `node_quota`, `user_expired`, `user_limited`, `admin_login_failed`).
+
+### Unified Routing, Outbounds &amp; Protocols
+- **Ledger Routing &amp; Outbounds (Node-Scoped):** Explicit node-scope selection (`All Nodes` or specific nodes), inbound multi-select, visual rule builder without raw JSON blobs, 1-click presets, and URI import (`vless://`, `hy2://`).
+- **20+ Protocols via `thehole`:** VLESS (REALITY worker, Post-Quantum `mlkem768x25519plus`, XHTTP &amp; Split-IP `download_settings`), VMess, Trojan, Shadowsocks 2022, Hysteria 1/2 (Salamander &amp; port hopping), TUIC v5, AnyTLS, Naive, ShadowTLS, WireGuard, MASQUE, DNS Tunnels, and FinalMask.
+- **Optional Cloudflare Worker Ingress:** Built-in Worker lifecycle management over WSS (`worker/README.md`) with a single fixed HTTPS origin and shared relay secret.
+
+### Users, Hosts &amp; Subscriptions
+- **User Lifecycle:** Notes (CRUD, search, backup/restore), 4-tab details modal (`Subscription &amp; QR`, `Devices (HWID)`, `Fetch History`, `Traffic Chart` `24h`/`7d`/`30d` with automatic >35d pruning), multi-filter toolbar, and formula-safe CSV/JSON export.
+- **Hosts &amp; Multi-Format Subscriptions:** Per-host Mux and TLS Fragment overrides (`xray`, `singbox`, VLESS URIs), drag-and-drop priority reorder, multi-format subscription preview debugger, and bilingual FA/EN RTL public portal with 8 client deep links.
+
+### Security &amp; Operator Experience
+- **Hardened Auth:** Argon2id passwords, Passkey/WebAuthn + TOTP 2FA, CSRF tokens, RBAC (`super_admin` / `reseller` / `read_only` / scoped `provisioning` API keys), and AES-256-GCM secret vault.
+- **Offline Embedded UI:** Bundled Monaco config IDE (`worker-src 'self' blob:` CSP), bilingual Persian (RTL) and English (LTR) interface, and code-split Vite bundle embedded directly in the Rust binary via `rust-embed`.
+
+---
+
+## Quick Start
+
+### 1. Download Release Archive (Linux x86_64)
+
+Download `gozar-v0.3.0-linux-x86_64.tar.gz` and `SHA256SUMS` from [**Releases**](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) (requires glibc 2.39+):
+
+```bash
+sha256sum --strict -c SHA256SUMS
+tar -xzf gozar-v0.3.0-linux-x86_64.tar.gz
+bash gozar-v0.3.0-linux-x86_64/install.sh
+```
+
+Read [RELEASE.md](RELEASE.md) for managed ledger setup, recovery procedures, and current qualification limits.
+
+### 2. Docker / RustOps Deployment
+
+```bash
+cp .env.example .env
+# Edit .env with strong 32-byte DIDVAN_MASTER_KEY and DIDVAN_ZURVAN_TOKEN
+docker compose up -d
+```
+
+See [RUSTOPS.md](RUSTOPS.md) for the complete container stack, persistent volume, reverse-proxy, and remote edge deployment guide.
+
+---
+
+## Paired Core Compatibility
+
+| Gozar Release | Branch | Compatible `thehole` Core | Notes |
+| :--- | :--- | :--- | :--- |
+| [`v0.3.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | Includes optional Cloudflare Worker WSS branch changes; build `thehole` from its matching `codex/worker-ingress` branch if enabling Worker ingress. |
+| [`v0.2.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | Baseline paired release with REALITY worker and managed SQLite ledger. |
+
+> **Qualification Scope:** Managed edge leases currently support VLESS. The isolated reference test qualifies VLESS over raw TCP with REALITY and Xray `26.12.22`. Check [RELEASE.md](RELEASE.md) for full details.
+
+---
+
+## Build and Verify
 
 ```bash
 export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
@@ -30,211 +144,41 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 bash packaging/package-release.sh
 ```
 
-The [paired test](https://github.com/l8PYGIT/gozar/blob/v0.2.0/tests/lifecycle.py) uses sibling checkouts, Python Requests, iproute2 and Linux user and network namespaces. Run in the Gozar checkout after building both projects. The test only uses loopback. Set `GOZAR_SOAK_SECONDS=7200` for the two-hour release check and optionally `GOZAR_SOAK_EDGE=1` for the agent path. To run the separate REALITY test, set `GOZAR_XRAY` to an absolute Xray 26.12.22 binary path and leave `GOZAR_SOAK_EDGE` unset. This test needs OpenSSL, Python with TLS 1.3, and the bundled worker. Without a soak duration it tests failure recovery and revocation.
+Run the paired loopback lifecycle test with sibling checkouts (`gozar` and `thehole`):
 
 ```bash
-unshare --user --map-root-user --net bash -c 'ip link set lo up && python3 -u tests/lifecycle.py target/release ../thehole/target/release/zurvan'
+unshare --user --map-root-user --net bash -c \
+  'ip link set lo up && python3 -u tests/lifecycle.py target/release ../thehole/target/release/zurvan'
 ```
 
-## Upstream documentation
+See [tests/lifecycle.py](tests/lifecycle.py) for `GOZAR_SOAK_SECONDS`, `GOZAR_SOAK_EDGE`, `GOZAR_XRAY`, `GOZAR_RECOVERY`, and `GOZAR_ISOLATION` flags.
 
-The following archive describes the original project. Its installation commands, version badges, protocol support and download links apply to upstream.
+---
 
-<details>
-<summary>Original project README</summary>
+## Documentation &amp; Roadmap
 
-<p align="center">
-  <img src="logo.png" width="168" alt="Didvan logo">
-</p>
+| Document | Description |
+| :--- | :--- |
+| [docs/roadmap/README.md](docs/roadmap/README.md) | Engineering roadmap (Waves 0–3: Hardening, Xray v26/SRR, Fleet/Agent, `thehole` upgrades) |
+| [RUSTOPS.md](RUSTOPS.md) | Image builds, private networking, persistent storage, and remote edge fleet |
+| [RELEASE.md](RELEASE.md) | Managed ledger setup, accounting recovery, REALITY worker, and qualification limits |
+| [docs/split-ip.md](docs/split-ip.md) | Split-IP with XHTTP, TLS, or REALITY |
+| [worker/README.md](worker/README.md) | Optional Cloudflare Worker over WSS deployment and security boundaries |
+| [docs/api-reference.md](docs/api-reference.md) | REST API and Provisioning API guide |
+| [docs/configuration-env.md](docs/configuration-env.md) | Environment variables reference |
+| [docs/security-auth.md](docs/security-auth.md) | Authentication, RBAC, Passkeys, and TOTP |
 
-<p align="center">
-  Self-hosted, single-binary proxy management control plane engineered from scratch in <strong>Rust</strong> and <strong>TypeScript 7</strong> natively for <a href="https://github.com/ZethRise/Zurvan"><strong>Zurvan Core</strong></a> — with wait-free hot reloads, multi-node edge fleet orchestration, scoped API keys, automated ACME TLS, and encrypted backups.
-</p>
+---
 
-<p align="center">
-  <a href="https://github.com/ZethRise/Didvan"><img src="https://img.shields.io/badge/version-v0.1.0-007BB5?style=for-the-badge&logo=rust" alt="Version v0.1.0"></a>
-  <a href="https://github.com/ZethRise/Zurvan"><img src="https://img.shields.io/badge/core-Zurvan%20Core-F08700?style=for-the-badge" alt="Powered by Zurvan Core"></a>
-  <a href="#architecture"><img src="https://img.shields.io/badge/stack-Rust%20%7C%20TypeScript%207-1D1D1D?style=for-the-badge" alt="Rust and TypeScript 7"></a>
-  <a href="https://github.com/ZethRise/Didvan/stargazers"><img src="https://img.shields.io/github/stars/ZethRise/Didvan?style=for-the-badge&color=007BB5" alt="GitHub Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-6E6E6E?style=for-the-badge" alt="AGPL-3.0 License"></a>
-</p>
+## Security &amp; Contributing
 
-> [!WARNING]
-> **v0.1.0** — **Didvan** is a purpose-built management panel for [Zurvan Core](https://github.com/ZethRise/Zurvan). It compiles the entire backend and React/TypeScript 7 web interface into a single memory-safe Rust binary with zero Node.js runtime on the server. it's STILL under development and exprimental. the project is formed and built with the help of AI Agents
+- **Security Vulnerabilities:** Do not open public issues. Report privately via [GitHub Security Advisories](https://github.com/l8PYGIT/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
+- **Contributing:** Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before opening a pull request.
 
-## What Didvan does
+---
 
-Didvan supervises [Zurvan Core](https://github.com/ZethRise/Zurvan) directly on the host and across remote edge servers, translating structured inbounds, clients, outbounds, split-DNS, and `.zrs` routing rules into canonical `zurvan.toml` configurations validated by `zurvan check` before applying wait-free `arc-swap` hot reloads with zero dropped sessions.
+## License &amp; Attribution
 
-```text
-Web UI (React 19 + TS 7 embedded via rust-embed) / REST & API Key Clients / Prometheus
-                                        │
-                                        ▼
-     didvan-server (Axum · IP Allowlist · Argon2id + TOTP · CSRF · Rate Limiter)
-                                        │
-                  ┌─────────────────────┼─────────────────────┐
-                  ▼                     ▼                     ▼
-     SQLite WAL + AES-256-GCM    didvan-zurvan Bridge     Fleet & Ops Engine
-     (Inbounds · Clients ·       (Auto-Start Supervisor · (Authenticated Edge
-      RBAC · API Keys ·           zurvan check/keygen ·    didvan-agent ·
-      Scheduled Backups)          arc-swap Hot Reload)     nftables · ACME TLS)
-                                        │
-                                        ▼
-                   Zurvan Core (https://github.com/ZethRise/Zurvan)
-```
+Licensed under the **GNU Affero General Public License v3.0** ([LICENSE](LICENSE)).
 
-## Highlights
-
-- **Single-Binary, Zero-Node Deployment**: The Vite + React 19 + TypeScript 7 frontend is compiled into `didvan-server` via `rust-embed`. Deploy one binary with SQLite WAL — no Node.js, Redis, or external database required.
-- **Native [Zurvan Core](https://github.com/ZethRise/Zurvan) Integration**:
-  - Automatically bootstraps a valid `zurvan.toml` and **auto-starts Zurvan Core** when `didvan-server` boots.
-  - Native wrappers for `zurvan check`, `zurvan doctor`, `zurvan keygen` (UUID, X25519 REALITY, shortId, WireGuard, ML-KEM-768, SS-2022 PSK), `zurvan reality-check`, and wait-free `arc-swap` hot reloads with versioned revision history.
-- **Operator-First Proxy & Client Management**:
-  - Streamlined **Inbounds** manager supporting VLESS + REALITY + Vision + Post-Quantum TLS, XHTTP, Trojan, Hysteria 2, TUIC v5, Shadowsocks 2022, WireGuard / AmneziaWG, and Mixed listeners with 1-click key generation.
-  - **Clients & Quotas** manager with GB limits, expiry dates, on-hold countdowns, IP limits, inbound bindings, QR codes, auto-detecting `/sub/{token}` subscription links (Base64, Clash YAML, Sing-Box JSON, Zurvan TOML), and a mobile-friendly `/portal/{token}` client portal.
-  - Visual routing pipeline (`@xyflow/react`), Route Simulator, Split-DNS configurator, and full raw TOML **Config IDE** (Monaco Editor) with Xray/sing-box legacy config conversion.
-- **Scoped API Keys & Interactive API Docs**:
-  - Generate `dv_live_*` keys scoped to `Read Only`, `Provisioning`, or `Full Admin` under **Panel Settings → API Key Settings**.
-  - Authenticate programmatically via `Authorization: Bearer <key>`, `X-API-Key: <key>`, or passwordless API session login (`POST /api/v1/auth/api-key`) without username/password.
-  - Built-in 3-column **API Docs** portal (`/api-docs`) with OpenAPI 3.1 schema (`/api/v1/openapi.json`), `cURL` / `TypeScript` / `Rust` examples, and a live **Try It** playground.
-- **General Panel Settings, Automated ACME TLS & Self-Restart**:
-  - Server installs automatically select a random unused port (`10000–60000`) and generate a 32-byte `DIDVAN_MASTER_KEY` in `/etc/didvan/didvan.env`.
-  - Configure bind host, random port, secret base path, IP allowlist, HTTPS (`Self-Signed`, `ACME Let's Encrypt` with `/.well-known/acme-challenge/` responder, or `Custom PEM`), and trigger 1-click graceful restarts from **Panel Settings → General & HTTPS**.
-- **Scheduled AES-256-GCM Backups & 1-Click Restore**:
-  - Automated hourly/daily/weekly encrypted snapshots with retention pruning, optional encrypted S3/R2 target credentials, 1-click `.enc.json` restore, and a legacy panel migrator for `3x-ui`, `s-ui`, and `Marzban`.
-- **Hardened & Privacy-First Security**:
-  - Rust Edition 2024 with workspace `deny(unsafe_code)`, `deny(unwrap_used)`, `deny(expect_used)`, and `deny(panic)`.
-  - Argon2id password hashing, TOTP 2FA with encrypted recovery codes, 4-tier RBAC (`Read Only`, `Reseller`, `Admin`, `Super Admin`), constant-time CSRF checks, proxy-aware login rate limiting, enforced IP allowlist middleware, SSRF-protected webhooks, validated IP/CIDR nftables generation, and strict CSP + security headers.
-
-## Quick start
-
-### One-line install (prebuilt release)
-
-Installs the latest prebuilt Linux `amd64` / `arm64` release binaries for both **Didvan** and **[Zurvan Core](https://github.com/ZethRise/Zurvan)** without compiling anything on your server. It automatically picks a random unused port (`10000–60000`), generates a random secret path and 32-byte `DIDVAN_MASTER_KEY`, creates a local SuperAdmin username and password on the server, installs the `didvan` CLI into `/usr/local/bin/didvan`, and starts `didvan.service`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/ZethRise/Didvan/master/install.sh | sudo bash
-```
-
-### `didvan` CLI
-
-After installing, manage the panel directly from your terminal:
-
-| Command | Action |
-| --- | --- |
-| `didvan` | Open interactive control menu with live status |
-| `didvan status` | Show Didvan & Zurvan service state, URL, port, versions, memory, and load |
-| `didvan start` / `stop` / `restart` | Control `didvan.service` via `systemd` |
-| `didvan logs` | Stream live `journalctl` logs |
-| `didvan reset-pass` | Generate and apply a new random SuperAdmin password locally |
-| `didvan update` | Download and install the latest Didvan & Zurvan release binaries |
-| `didvan uninstall` | Stop services and remove binaries (preserves `/var/lib/didvan` data) |
-
-### Compile from source
-
-#### Requirements
-
-- **Rust `1.90+`** (Edition 2024)
-- **Node.js + `pnpm`** (build-time only for compiling `web/dist`; not needed on target servers)
-- **[Zurvan Core](https://github.com/ZethRise/Zurvan)** (`zurvan` binary on `PATH` or configured via `DIDVAN_ZURVAN_BIN`)
-
-```bash
-# 1. Clone the repository on your server
-git clone https://github.com/ZethRise/Didvan.git
-cd Didvan
-
-# 2. Build the embedded frontend bundle
-pnpm --dir web install
-pnpm --dir web build
-
-# 3. Build stripped release binaries (didvan-server + didvan-agent)
-cargo build --release -p didvan-server -p didvan-agent
-
-# 4. Install via systemd (auto-selects random port + master key) or run directly
-sudo ./packaging/install.sh
-```
-
-### Docker Compose
-
-```bash
-docker compose up -d --build
-```
-
-### Edge node agent (`didvan-agent`)
-
-Register the remote node in **Nodes**, open **Connect Agent** on that node card, and issue a node-scoped `read_only` API key named `edge:<node_id>`. Run `didvan-agent` on each edge node with that key (and the node's local core token):
-
-```bash
-DIDVAN_CONTROLLER_URL="https://panel.example.com:24819" \
-DIDVAN_NODE_NAME="eu-fra-01" \
-DIDVAN_API_KEY="dv_live_YOUR_NODE_SCOPED_KEY" \
-DIDVAN_ZURVAN_API_URL="http://127.0.0.1:9090" \
-DIDVAN_ZURVAN_TOKEN="YOUR_32_CHAR_CORE_TOKEN" \
-./target/release/didvan-agent
-```
-
-### Environment variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `DIDVAN_LISTEN` | `0.0.0.0:8443` | Bind IP and port (randomized automatically by `install.sh`) |
-| `DIDVAN_DATABASE_URL` | `sqlite://didvan.db` | SQLite WAL database path |
-| `DIDVAN_MASTER_KEY` | *(dev default — set in prod)* | Passphrase deriving the AES-256-GCM `SecretVault` key |
-| `DIDVAN_PANEL_PATH` | `/` | Optional secret base path prefix (e.g. `/x8k2p9`) |
-| `DIDVAN_IP_ALLOWLIST` | *(empty = allow all)* | Comma-separated operator IPs enforced on panel/API routes |
-| `DIDVAN_SECURE_COOKIES` | `false` | Set `true` when serving over HTTPS |
-| `DIDVAN_ZURVAN_BIN` | `zurvan` | Path to the [Zurvan Core](https://github.com/ZethRise/Zurvan) binary |
-| `DIDVAN_ZURVAN_CONFIG` | `./zurvan.toml` | Canonical Zurvan configuration path |
-| `DIDVAN_ZURVAN_API` | `http://127.0.0.1:9090` | Local Zurvan REST API endpoint |
-| `DIDVAN_ZURVAN_TOKEN` | *(optional)* | Bearer token for Zurvan REST API if configured |
-
-## API & automation
-
-Every panel operation is exposed under `/api/v1/*` and documented interactively at `/api-docs`:
-
-```bash
-# Direct header authentication (no login or CSRF required)
-curl -s http://127.0.0.1:8443/api/v1/users \
-  -H "Authorization: Bearer dv_live_YOUR_API_KEY"
-
-# Passwordless API session login (API-only)
-curl -s -c cookies.txt -X POST http://127.0.0.1:8443/api/v1/auth/api-key \
-  -H "Content-Type: application/json" \
-  -d '{"api_key":"dv_live_YOUR_API_KEY"}'
-```
-
-## Verification
-
-```bash
-pnpm --dir web build
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-## Project layout
-
-```text
-crates/didvan-server/   Axum HTTP/WS control plane, RBAC/TOTP/API-key auth, ACME TLS, backup scheduler, embedded SPA
-crates/didvan-db/       SQLite WAL connection pool, sqlx migrations (0001–0024), AES-256-GCM SecretVault
-crates/didvan-zurvan/   Zurvan Core process supervisor, CLI wrapper (check/doctor/keygen), REST bridge
-crates/didvan-shared/   Shared domain DTOs with ts-rs TypeScript binding generation
-crates/didvan-agent/    Lightweight authenticated edge node heartbeat daemon
-web/                    Vite 8 + React 19 + TypeScript 7 + Tailwind v4 + motion.dev SPA
-packaging/              systemd units (didvan.service, didvan-agent.service) and random-port install.sh
-logo.png                4K transparent Didvan sentinel emblem
-```
-
-## Security
-
-Do not disclose security vulnerabilities in public issues. Send private reports to `ZethRise@proton.me`.
-
-## License
-
-Didvan is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
-
-## Credits
-
-- Built and maintained by [ZethRise](https://github.com/ZethRise).
-- Engineered natively for **[Zurvan Core](https://github.com/ZethRise/Zurvan)**.
-
-</details>
+Gozar is a public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) maintained for [thehole](https://github.com/l8PYGIT/thehole), modified under AGPL-3.0.

@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a focused improvement aligned with Gozar's control-plane architecture
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What real operational gap or workflow issue does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the minimal design across panel, agent, or paired thehole core.
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Component scope
+      options:
+        - Panel backend (didvan-server / didvan-db)
+        - Web UI (web/)
+        - Edge agent (didvan-agent)
+        - Subscriptions & Share URIs
+        - Paired core (thehole)
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional notes on existing workarounds or out-of-scope alternatives.

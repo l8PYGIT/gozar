@@ -1,6 +1,6 @@
-# Contributing to Didvan
+# Contributing to Gozar
 
-Thank you for contributing to **Didvan**. Every bug report, documentation fix, protocol integration, and pull request helps make the control plane faster, safer, and cleaner.
+Thank you for contributing to **Gozar** (`گذر`). Every bug report, documentation fix, security improvement, and pull request helps keep the control plane reliable, fast, and clean.
 
 ---
 
@@ -10,16 +10,16 @@ Thank you for contributing to **Didvan**. Every bug report, documentation fix, p
 
 - **Rust `1.90+`** (Edition 2024; see `rust-toolchain.toml`)
 - **Node.js `22+`** and **`pnpm` `10+`** (build-time only for the embedded web UI)
-- **[Zurvan Core](https://github.com/ZethRise/Zurvan)** (`zurvan` binary on `PATH` or configured via `DIDVAN_ZURVAN_BIN`)
+- **[thehole Core](https://github.com/l8PYGIT/thehole)** (`zurvan` binary on `PATH` or configured via `DIDVAN_ZURVAN_BIN`)
 
 ### Running Locally
 
 ```bash
-git clone https://github.com/ZethRise/Didvan.git
-cd Didvan
+git clone https://github.com/l8PYGIT/gozar.git
+cd gozar
 
-pnpm --dir web install
-pnpm --dir web build
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web run build
 
 cargo run -p didvan-server
 ```
@@ -46,21 +46,21 @@ pnpm --dir web dev
 
 ### Frontend (`web/`)
 
-- Built with **Vite 8**, **React 19**, **TypeScript 7**, and **Tailwind CSS v4**, embedded into `didvan-server` via `rust-embed`.
-- Follow the design tokens, approved component libraries, and motion physics documented in `DESIGN.md` and `AGENTS.md`:
-  - Exact 5-color palette (`#1D1D1D`, `#242424`, `#161616`, `#007BB5`, `#6E6E6E`, `#F08700`, `#FDFDFD`).
-  - `Geist` (UI) + `Geist Mono` (`tabular-nums` for numbers, IPs, ports, keys, and logs).
-  - Use approved primitives (`@radix-ui/*`, `@base-ui/react`, Apache ECharts, Motion, NumberFlow, Vaul, Sonner) instead of hand-rolled raw widgets.
-  - Keep source files self-explanatory with clear naming and structure (no inline/block comments in source code).
+- Built with **Vite**, **React 19**, **TypeScript**, and **Tailwind CSS v4**, embedded into `didvan-server` via `rust-embed`.
+- Follow the design tokens, approved component libraries, and motion rules documented in [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md):
+  - Exact 5-color industrial carbon palette (`#1D1D1D`, `#242424`, `#161616`, `#007BB5`, `#6E6E6E`, `#F08700`, `#FDFDFD`).
+  - `Geist` (EN UI), `Vazirmatn` (FA/RTL UI), and `Geist Mono` (`tabular-nums` for numbers, IPs, ports, keys, and logs).
+  - Use approved primitives (`@radix-ui/*`, `@base-ui/react`, Apache ECharts, Motion, NumberFlow, Vaul, Sonner) instead of hand-rolled widgets.
+  - Keep all source files self-explanatory with clear naming and structure (no comments in source code).
 
 ---
 
 ## Required Checks Before Opening a PR
 
-Run all three checks locally and ensure zero errors and zero warnings:
+Run all three checks locally and confirm zero errors and zero warnings:
 
 ```bash
-pnpm --dir web build
+pnpm --dir web run build
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
@@ -69,30 +69,29 @@ cargo test --workspace
 
 ## Pull Request & Commit Guidelines
 
-1. Fork the repository and create a focused branch from `master`.
+1. Fork the repository and create a focused branch from `codex/worker-ingress` (or `master` for baseline fixes).
 2. Use **Conventional Commits** (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `chore: ...`).
-3. Keep PRs scoped to a single feature, bug fix, or improvement.
-4. Include unit or integration tests (`crates/didvan-server/tests/api_flow.rs`) for new endpoints, auth/RBAC rules, or protocol URI synthesis.
-5. For UI changes, verify both desktop and mobile viewports with zero horizontal scroll.
+3. Keep PRs focused on a single feature, bug fix, or improvement.
+4. Add unit or integration tests (`crates/didvan-server/tests/api_flow.rs`) for new endpoints, RBAC rules, or URI generation.
+5. For UI changes, verify both desktop and mobile viewports in Persian (RTL) and English (LTR) with zero horizontal overflow.
 
 ---
 
 ## Reporting Bugs
 
-Open a GitHub issue with:
-
-- Didvan version (`didvan status` or `GET /api/v1/system/version`) and Zurvan Core version
-- OS, architecture, and deployment method (`install.sh`, Docker, or source build)
-- Minimal steps to reproduce and relevant logs (`didvan logs`) with secrets redacted
+Open a GitHub issue using the bug report template and include:
+- Gozar version (`GET /api/v1/system/version` or commit SHA) and `thehole` version
+- OS, architecture, and deployment method (`install.sh`, Docker/RustOps, or source build)
+- Minimal reproduction steps and redacted logs
 
 ---
 
 ## Security Disclosures
 
-Do **not** open public GitHub issues for security vulnerabilities. Send private reports directly to `ZethRise@proton.me`.
+Do **not** open public GitHub issues for security vulnerabilities. Report privately via [GitHub Security Advisories](https://github.com/l8PYGIT/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
 
 ---
 
 ## License
 
-By contributing to Didvan, you agree that your contributions will be licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see `LICENSE`).
+By contributing to Gozar, you agree that your contributions are licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
