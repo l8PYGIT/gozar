@@ -57,8 +57,8 @@ const DOC_SECTIONS: DocSection[] = [
     tableTitle: "Core Base Paths",
     tableHeaders: ["Prefix", "Auth", "Purpose"],
     tableRows: [
-      ["/api/v1/*", "Session Cookie or API Key", "Control plane CRUD, Zurvan lifecycle, users, fleet, backups"],
-      ["/sub/{token}", "Public Token", "Auto-detecting Base64, Clash YAML, Sing-Box JSON, or Zurvan TOML"],
+      ["/api/v1/*", "Session Cookie or API Key", "Control plane CRUD, thehole lifecycle, users, fleet, backups"],
+      ["/sub/{token}", "Public Token", "Auto-detecting Base64, Clash YAML, Sing-Box JSON, Xray JSON, or thehole TOML"],
       ["/portal/{token}", "Public Token", "Client-facing mobile web portal with QR codes & usage"],
       ["/metrics", "Optional Network ACL", "Prometheus text exposition (CPU, RAM, users, nodes, bans)"],
     ],
@@ -73,7 +73,7 @@ const DOC_SECTIONS: DocSection[] = [
         curl: `curl -s http://127.0.0.1:8443/api/v1/auth/status`,
         typescript: `const res = await fetch("/api/v1/auth/status", { credentials: "include" });\nconst data = await res.json();`,
         rust: `let status: serde_json::Value = reqwest::get("http://127.0.0.1:8443/api/v1/auth/status")\n    .await?\n    .json()\n    .await?;`,
-        response: `{\n  "initialized": true,\n  "authenticated": true,\n  "panel_path": "/",\n  "version": "0.1.0"\n}`,
+        response: `{\n  "initialized": true,\n  "authenticated": true,\n  "panel_path": "/",\n  "version": "0.3.0"\n}`,
       },
     ],
   },
@@ -233,7 +233,7 @@ const DOC_SECTIONS: DocSection[] = [
       ["Default / ?format=base64", "text/plain", "Base64-encoded list of vless://, hy2://, tuic://, ss://, trojan:// URIs"],
       ["Clash / Mihomo / ?format=clash", "text/yaml", "Clash / Mihomo proxies YAML bundle"],
       ["Sing-Box / SFA / ?format=singbox", "application/json", "Sing-Box outbounds JSON bundle"],
-      ["Zurvan / ?format=zurvan", "text/plain", "Native Zurvan TOML outbounds"],
+      ["thehole / ?format=zurvan", "text/plain", "Native thehole TOML outbounds"],
     ],
     endpoints: [
       {
@@ -279,7 +279,7 @@ const DOC_SECTIONS: DocSection[] = [
     group: "Operations & System",
     title: "Fleet Agents, Firewall & Backups",
     intro:
-      "Register remote edge nodes running didvan-agent, trace routing rules against any domain or IP, manage nftables IP bans, export AES-256-GCM encrypted backups, or migrate users and inbounds from Marzban, 3x-ui, and s-ui.",
+      "Register remote edge nodes running gozar-agent, trace routing rules against any domain or IP, manage nftables IP bans, export AES-256-GCM encrypted backups, or migrate users and inbounds from Marzban, 3x-ui, and s-ui.",
     endpoints: [
       {
         id: "route-trace",
@@ -664,7 +664,11 @@ function EndpointBlock({
 }
 
 export function ApiDocsPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const externalDocsUrl =
+    locale === "fa"
+      ? "https://theholecore.github.io/fa/docs/panel/api-reference"
+      : "https://theholecore.github.io/docs/panel/api-reference";
   const [activeId, setActiveId] = useState<string>(DOC_SECTIONS[0].id);
   const [playgroundAuthMode, setPlaygroundAuthMode] = useState<"session" | "api_key">("session");
   const [playgroundApiKey, setPlaygroundApiKey] = useState("");
@@ -675,18 +679,29 @@ export function ApiDocsPage() {
   return (
     <div className="flex flex-col lg:flex-row gap-6 xl:gap-8 items-start w-full">
       <aside className="w-full lg:w-[240px] xl:w-[260px] shrink-0 lg:sticky lg:top-20 space-y-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#FDFDFD]">
-            <BookOpen className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
-            {t("API Reference")}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#FDFDFD]">
+              <BookOpen className="h-4 w-4 text-[#007BB5]" strokeWidth={1.75} />
+              {t("API Reference")}
+            </div>
+            <a
+              href={getBasePath() + "/api/v1/openapi.json"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-mono text-[#007BB5] hover:underline"
+            >
+              OpenAPI <ExternalLink className="h-3 w-3" />
+            </a>
           </div>
           <a
-            href={getBasePath()+"/api/v1/openapi.json"}
+            href={externalDocsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-mono text-[#007BB5] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs text-[#FDFDFD]/75 hover:text-[#007BB5] transition-[color] duration-150"
           >
-            OpenAPI <ExternalLink className="h-3 w-3" />
+            <span>{locale === "fa" ? "مستندات کامل در theholecore.github.io" : "Full Guide on theholecore.github.io"}</span>
+            <ExternalLink className="h-3 w-3 shrink-0" />
           </a>
         </div>
 

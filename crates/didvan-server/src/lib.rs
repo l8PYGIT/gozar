@@ -90,7 +90,9 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::subscriptions::public_portal_data),
         )
         .route("/assets/{*path}", get(assets::serve_public_asset))
+        .route("/logo.svg", get(assets::serve_public_asset))
         .route("/logo.png", get(assets::serve_public_asset))
+        .route("/logo-192.png", get(assets::serve_public_asset))
         .route("/manifest.webmanifest", get(assets::serve_public_asset))
         .route(
             "/.well-known/acme-challenge/{token}",

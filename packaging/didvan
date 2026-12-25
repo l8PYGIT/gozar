@@ -35,7 +35,7 @@ detect_ip() {
 print_banner() {
   printf "\n"
   printf "%s%s  ╔══════════════════════════════════════════════════════╗%s\n" "$C_BLUE" "$C_BOLD" "$C_RESET"
-  printf "%s%s  ║%s  %s◈ DIDVAN%s  %sControl Plane for Zurvan Core%s             %s%s║%s\n" \
+  printf "%s%s  ║%s  %s◈ GOZAR%s   %sControl Plane for thehole%s                %s%s║%s\n" \
     "$C_BLUE" "$C_BOLD" "$C_RESET" "$C_WHITE$C_BOLD" "$C_RESET" "$C_GREY" "$C_RESET" "$C_BLUE" "$C_BOLD" "$C_RESET"
   printf "%s%s  ╚══════════════════════════════════════════════════════╝%s\n" "$C_BLUE" "$C_BOLD" "$C_RESET"
 }
@@ -79,11 +79,11 @@ cmd_status() {
 
   printf "\n"
   printf "  %sPanel Service%s   %s\n" "$C_GREY" "$C_RESET" "$(service_badge)"
-  printf "  %sZurvan Core%s     %s\n" "$C_GREY" "$C_RESET" "$(zurvan_badge)"
+  printf "  %sthehole Core%s    %s\n" "$C_GREY" "$C_RESET" "$(zurvan_badge)"
   printf "  %sPanel URL%s       %s%s://%s:%s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE$C_BOLD" "$scheme" "$host" "$port" "$path" "$C_RESET"
   printf "  %sListen Bind%s     %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$listen" "$C_RESET"
-  printf "  %sDidvan Version%s  %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$server_ver" "$C_RESET"
-  printf "  %sZurvan Version%s  %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$zurvan_ver" "$C_RESET"
+  printf "  %sGozar Version%s   %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$server_ver" "$C_RESET"
+  printf "  %sCore Version%s    %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$zurvan_ver" "$C_RESET"
   printf "  %sDatabase%s        %s%s%s\n" "$C_GREY" "$C_RESET" "$C_GREY" "$db_url" "$C_RESET"
   printf "  %sHost Memory%s     %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$mem_info" "$C_RESET"
   printf "  %sLoad Average%s    %s%s%s\n" "$C_GREY" "$C_RESET" "$C_WHITE" "$load_avg" "$C_RESET"
@@ -92,17 +92,17 @@ cmd_status() {
 
 cmd_start() {
   systemctl start "$SERVICE_NAME"
-  printf "  %s✓%s Didvan started.\n" "$C_BLUE$C_BOLD" "$C_RESET"
+  printf "  %s✓%s Gozar started.\n" "$C_BLUE$C_BOLD" "$C_RESET"
 }
 
 cmd_stop() {
   systemctl stop "$SERVICE_NAME"
-  printf "  %s✓%s Didvan stopped.\n" "$C_ORANGE$C_BOLD" "$C_RESET"
+  printf "  %s✓%s Gozar stopped.\n" "$C_ORANGE$C_BOLD" "$C_RESET"
 }
 
 cmd_restart() {
   systemctl restart "$SERVICE_NAME"
-  printf "  %s✓%s Didvan restarted.\n" "$C_BLUE$C_BOLD" "$C_RESET"
+  printf "  %s✓%s Gozar restarted.\n" "$C_BLUE$C_BOLD" "$C_RESET"
 }
 
 cmd_logs() {

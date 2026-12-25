@@ -142,8 +142,9 @@ function RootLayout() {
   const rawPathname = useRouterState({ select: (s) => s.location.pathname });
   const pathname = stripBasePath(rawPathname);
 
-  if (rawPathname.startsWith("/sub/")) {
-    const token = decodeURIComponent(rawPathname.slice("/sub/".length).split("/")[0] ?? "");
+  if (rawPathname.startsWith("/sub/") || rawPathname.startsWith("/portal/")) {
+    const prefix = rawPathname.startsWith("/sub/") ? "/sub/" : "/portal/";
+    const token = decodeURIComponent(rawPathname.slice(prefix.length).split("/")[0] ?? "");
     return (
       <Suspense fallback={<PageSkeleton />}>
         <PublicPortalPage token={token} />
@@ -394,7 +395,8 @@ function RouterErrorFallback({ error }: { error: unknown }) {
 const isPublicSub =
   typeof window !== "undefined" &&
   (Boolean((window as Window & { __DIDVAN_PUBLIC_SUB__?: boolean }).__DIDVAN_PUBLIC_SUB__) ||
-    window.location.pathname.startsWith("/sub/"));
+    window.location.pathname.startsWith("/sub/") ||
+    window.location.pathname.startsWith("/portal/"));
 
 const router = createRouter({
   routeTree,

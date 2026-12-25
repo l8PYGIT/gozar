@@ -1,6 +1,6 @@
 # Fleet & Nodes
 
-Didvan supports multi-server deployments using the lightweight Rust daemon **`didvan-agent`** alongside a primary `didvan-server` controller.
+Gozar supports multi-server deployments using the lightweight Rust daemon **`gozar-agent`** (`didvan-agent`) alongside a primary `gozar` (`didvan-server`) controller and `thehole` edge cores.
 
 ---
 
@@ -11,7 +11,7 @@ Didvan supports multi-server deployments using the lightweight Rust daemon **`di
 
 ---
 
-## `didvan-agent` Remote Node Daemon
+## `gozar-agent` (`didvan-agent`) Remote Node Daemon
 
 See [RustOps deployment and recovery](../RUSTOPS.md#remote-edges). Use one read-only key named `edge:<node UUID>` per registered node.
 

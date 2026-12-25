@@ -1,6 +1,6 @@
 # Security & Auth
 
-Didvan enforces defense-in-depth across authentication, authorization, secret storage, transport security, and host firewall controls.
+Gozar enforces defense-in-depth across authentication, authorization, secret storage, transport security, and host firewall controls.
 
 ---
 
@@ -21,7 +21,7 @@ Didvan enforces defense-in-depth across authentication, authorization, secret st
 | :--- | :--- |
 | `read_only` | View dashboards, status, inbounds, outbounds, and logs |
 | `reseller` | Manage clients, subscriptions, plan presets, and run keygen |
-| `admin` | Manage inbounds, outbounds, routing, DNS, certificates, Zurvan Core, firewall, and backups |
+| `admin` | Manage inbounds, outbounds, routing, DNS, certificates, `thehole` core, firewall, and backups |
 | `super_admin` | Full access including admin user management, panel settings, API keys, and system restarts |
 
 ---

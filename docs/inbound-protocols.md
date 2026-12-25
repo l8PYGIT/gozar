@@ -1,6 +1,6 @@
 # Inbound Protocols
 
-Didvan provides full configuration, live multi-user sync, and Share URI generation for **Zurvan Core Build 83** inbounds through the 6-tab **Add / Edit Inbound** modal.
+Gozar provides full configuration, live multi-user sync, and Share URI generation for **`thehole`** inbounds through the 6-tab **Add / Edit Inbound** modal.
 
 ---
 
@@ -43,9 +43,9 @@ For `VLESS`, `VMess`, and `Trojan`:
 ## Automatic TLS Certificate Handling
 
 When creating a TLS inbound with blank `Certificate Path` and `Key Path`:
-1. Didvan checks `DIDVAN_TLS_CERT` / `DIDVAN_TLS_KEY` (defaulting to `/etc/didvan/certs/panel.crt` and `/etc/didvan/certs/panel.key`).
-2. If your server's Let's Encrypt certificate exists, Didvan **automatically attaches it** with `allow_insecure = false`.
-3. If no panel certificate exists on disk, Didvan generates a self-signed certificate via `rcgen` into `/var/lib/didvan/certs/` and sets `allow_insecure = true`.
+1. Gozar checks `DIDVAN_TLS_CERT` / `DIDVAN_TLS_KEY` (defaulting to `/etc/didvan/certs/panel.crt` and `/etc/didvan/certs/panel.key`).
+2. If your server's Let's Encrypt certificate exists, Gozar **automatically attaches it** with `allow_insecure = false`.
+3. If no panel certificate exists on disk, Gozar generates a self-signed certificate via `rcgen` into `/var/lib/didvan/certs/` and sets `allow_insecure = true`.
 
 ---
 

@@ -1,6 +1,6 @@
 # Subscription Engine
 
-Didvan includes a built-in, high-speed subscription compiler (`/sub/:token`) and public client portal (`/portal/:token`) generating complete, spec-compliant configurations for every major proxy client.
+Gozar includes a built-in, high-speed subscription compiler (`/sub/:token`) and bilingual FA/EN RTL public client portal (`/portal/:token`) generating complete, spec-compliant configurations for major proxy clients.
 
 ---
 
@@ -33,14 +33,15 @@ Links are ordered deterministically by `(sub_sort_order ASC, created_at ASC)` an
 
 ## Subscription Formats (`/sub/:token`)
 
-Didvan auto-detects the client from `User-Agent` or accepts an explicit `?format=` query parameter:
+Gozar auto-detects the client from `User-Agent` or accepts an explicit `?format=` query parameter:
 
 | Format | Trigger (`?format=` or `User-Agent`) | Output |
 | :--- | :--- | :--- |
 | **Base64 URI List** | `base64` *(default)* | Standard Base64-encoded newline list of Share URIs (v2rayN, v2rayNG, Hiddify, Streisand, Shadowrocket) |
 | **Clash / Mihomo** | `clash` (`clash`, `mihomo`) | Full YAML with `proxies`, TLS/REALITY/WS/gRPC options, `proxy-groups`, and `rules` |
 | **sing-box 1.12+** | `singbox` (`sing-box`, `sfa`, `sfi`) | Complete JSON `outbounds` (`tls`, `utls`, `reality`, `transport`, `selector`, `direct`) and `route` |
-| **Zurvan Native** | `zurvan` (`zurvan`) | Valid Zurvan client TOML with `[[outbounds]]`, `[outbounds.tls]`, `[outbounds.tls.reality]`, `[outbounds.obfs]`, `[outbounds.transport]`, `selector`, and local `mixed` inbound |
+| **thehole Native** | `zurvan` (`zurvan`) | Valid `thehole` client TOML with `[[outbounds]]`, `[outbounds.tls]`, `[outbounds.tls.reality]`, `[outbounds.obfs]`, `[outbounds.transport]`, `selector`, and local `mixed` inbound |
+| **Xray Split-IP / Overrides** | `xray` | Xray JSON profile when Split-IP (`download_settings`) or per-host Mux/Fragment overrides are active |
 
 All subscription responses include standard client metadata headers:
 - `Subscription-Userinfo: upload=0; download=<used>; total=<limit>; expire=<unix_ts>`

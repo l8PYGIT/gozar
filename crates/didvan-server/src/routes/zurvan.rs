@@ -193,7 +193,7 @@ pub async fn hot_reload(
     let generation = crate::sync::reload(&state, &req.config_toml).await?;
     let summary = req
         .summary
-        .unwrap_or_else(|| "Hot reload via Didvan".to_owned());
+        .unwrap_or_else(|| "Hot reload via Gozar".to_owned());
     let _ = state
         .db
         .insert_config_revision(generation, &req.config_toml, Some(auth.admin.id), &summary)

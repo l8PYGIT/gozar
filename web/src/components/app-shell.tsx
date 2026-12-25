@@ -5,6 +5,7 @@ import {
   Command as CommandIcon,
   Cpu,
   Cloud,
+  ExternalLink,
   FileCode2,
   Flame,
   Globe,
@@ -148,6 +149,11 @@ export function AppShell({
   children: ReactNode;
 }) {
   const { t, dir, locale, setLocale } = useI18n();
+  const docsUrl =
+    locale === "fa"
+      ? "https://theholecore.github.io/fa/"
+      : "https://theholecore.github.io/";
+  const repoUrl = "https://github.com/theholecore/gozar";
   const sections: Record<string, string> = {
     clients: locale === "fa" ? "کاربران و اشتراک" : "Clients & Access",
     nodes: locale === "fa" ? "زیرساخت" : "Infrastructure",
@@ -363,25 +369,23 @@ export function AppShell({
           )}
         >
           {!collapsed && (
-            <div className="flex items-center gap-2.5 min-w-0">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              transition={SPRING_TACTILE}
+              onClick={() => onNavigate("/")}
+              title={locale === "fa" ? "صفحه اصلی پنل گذر" : "Gozar Overview"}
+              className="flex items-center gap-2.5 min-w-0 border-0 bg-transparent p-0 text-[#FDFDFD] cursor-pointer text-start"
+            >
               <img
-                src={`${getBasePath()}/logo.png`}
-                alt="گذر"
-                className="h-8 w-8 shrink-0 rounded-lg object-cover"
+                src={`${getBasePath()}/logo.svg`}
+                alt={locale === "fa" ? "گذر" : "Gozar"}
+                className="h-8 w-8 shrink-0 object-contain"
               />
-              <div className="min-w-0">
-                <div className="text-lg font-semibold tracking-tight leading-none truncate">
-                  <a
-                    href="https://github.com/theholecore/gozar"
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Source Code"
-                  >
-                    گذر
-                  </a>
-                </div>
-              </div>
-            </div>
+              <span className="text-lg font-semibold tracking-tight leading-none truncate">
+                {locale === "fa" ? "گذر" : "Gozar"}
+              </span>
+            </motion.button>
           )}
 
           <motion.button
@@ -452,7 +456,23 @@ export function AppShell({
               className="w-64 h-full bg-[#161616] border-e border-[#6E6E6E]/30 flex flex-col"
             >
               <div className="h-14 px-4 flex items-center justify-between border-b border-[#6E6E6E]/25">
-                <span className="text-sm font-semibold">گذر</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate("/");
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 border-0 bg-transparent p-0 text-[#FDFDFD] cursor-pointer"
+                >
+                  <img
+                    src={`${getBasePath()}/logo.svg`}
+                    alt={locale === "fa" ? "گذر" : "Gozar"}
+                    className="h-7 w-7 shrink-0 object-contain"
+                  />
+                  <span className="text-sm font-semibold">
+                    {locale === "fa" ? "گذر" : "Gozar"}
+                  </span>
+                </button>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -512,6 +532,27 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <a
+              href={docsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={locale === "fa" ? "مستندات رسمی" : "Official Documentation"}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-[#242424] hover:bg-[#2C2C2C] px-2.5 py-1.5 text-xs font-medium text-[#FDFDFD]/85 hover:text-[#FDFDFD] transition-[background-color,color] duration-150"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[#007BB5]" strokeWidth={1.75} />
+              <span>{t("shell.docs")}</span>
+              <ExternalLink className="h-3 w-3 text-[#6E6E6E]" strokeWidth={1.75} />
+            </a>
+            <a
+              href={repoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="GitHub — theholecore/gozar"
+              className="hidden lg:inline-flex items-center gap-1 rounded-lg bg-[#242424] hover:bg-[#2C2C2C] px-2.5 py-1.5 text-xs font-mono text-[#FDFDFD]/80 hover:text-[#FDFDFD] transition-[background-color,color] duration-150"
+            >
+              <span>GitHub</span>
+              <ExternalLink className="h-3 w-3 text-[#6E6E6E]" strokeWidth={1.75} />
+            </a>
             <Badge tone={wsConnected ? "blue" : "orange"}>
               <span
                 className={cn(

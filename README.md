@@ -15,7 +15,10 @@
     <img src="https://img.shields.io/github/v/release/theholecore/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
   </a>
   <a href="https://github.com/theholecore/gozar/actions/workflows/rustops.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
+    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=master&style=flat-square&label=ci" alt="RustOps CI">
+  </a>
+  <a href="https://theholecore.github.io">
+    <img src="https://img.shields.io/badge/docs-theholecore.github.io-007BB5?style=flat-square" alt="Official Documentation">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/theholecore/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
@@ -32,7 +35,7 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README-fa.md">فارسی</a>
+  <strong>English</strong> · <a href="README-fa.md">فارسی</a> · <a href="https://theholecore.github.io">Website &amp; Docs</a> · <a href="https://github.com/theholecore/gozar/releases">Releases</a>
 </p>
 
 <p align="center">
@@ -145,7 +148,7 @@ See [RUSTOPS.md](RUSTOPS.md) for the complete container stack, persistent volume
 
 | Gozar Release | Branch | Compatible `thehole` Core | Notes |
 | :--- | :--- | :--- | :--- |
-| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | Includes optional Cloudflare Worker WSS branch changes; build `thehole` from its matching `codex/worker-ingress` branch if enabling Worker ingress. |
+| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | Node-scoped Ledger Routing &amp; Outbounds, hosts Mux/Fragment, multi-format preview, and optional Cloudflare Worker WSS ingress. |
 | [`v0.2.0`](https://github.com/theholecore/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | Baseline paired release with REALITY worker and managed SQLite ledger. |
 
 > **Qualification Scope:** Managed edge leases currently support VLESS. The isolated reference test qualifies VLESS over raw TCP with REALITY and Xray `26.12.22`. Check [RELEASE.md](RELEASE.md) for full details.
@@ -177,16 +180,27 @@ See [tests/lifecycle.py](tests/lifecycle.py) for `GOZAR_SOAK_SECONDS`, `GOZAR_SO
 
 ## Documentation &amp; Roadmap
 
+Full bilingual documentation and interactive guides are hosted at **[https://theholecore.github.io](https://theholecore.github.io)** ([فارسی](https://theholecore.github.io/fa/)).
+
 | Document | Description |
 | :--- | :--- |
+| [theholecore.github.io](https://theholecore.github.io) | Official homepage and bilingual (English / Persian RTL) documentation portal |
+| [docs/getting-started.md](docs/getting-started.md) | Release archive installation, Docker/RustOps setup, CLI, and first login |
 | [docs/roadmap/README.md](docs/roadmap/README.md) | Engineering roadmap (Waves 0–3: Hardening, Xray v26/SRR/QC, Smart IP Limit/Fleet/Agent, `thehole` upgrades) |
 | [RUSTOPS.md](RUSTOPS.md) | Image builds, private networking, persistent storage, and remote edge fleet |
 | [RELEASE.md](RELEASE.md) | Managed ledger setup, accounting recovery, REALITY worker, and qualification limits |
+| [docs/system-architecture.md](docs/system-architecture.md) | Workspace crates, embedded UI, and `thehole` control-plane integration |
+| [docs/fleet-nodes.md](docs/fleet-nodes.md) | Multi-node edge fleet (`gozar-agent`) and weighted traffic multipliers |
+| [docs/routing-dns.md](docs/routing-dns.md) | Unified Ledger Routing &amp; Outbounds, `.zrs` rule-sets, and Split-DNS / FakeIP |
+| [docs/inbound-protocols.md](docs/inbound-protocols.md) | Supported protocols, transports, TLS/REALITY, and 6-tab Inbound Editor |
+| [docs/subscription-engine.md](docs/subscription-engine.md) | Share URI generation, multi-format `/sub/{token}`, and `/portal/{token}` |
+| [docs/user-management.md](docs/user-management.md) | Client lifecycle states, multi-protocol credentials, and accounting rollups |
 | [docs/split-ip.md](docs/split-ip.md) | Split-IP with XHTTP, TLS, or REALITY |
 | [worker/README.md](worker/README.md) | Optional Cloudflare Worker over WSS deployment and security boundaries |
 | [docs/api-reference.md](docs/api-reference.md) | REST API and Provisioning API guide |
 | [docs/configuration-env.md](docs/configuration-env.md) | Environment variables reference |
-| [docs/security-auth.md](docs/security-auth.md) | Authentication, RBAC, Passkeys, and TOTP |
+| [docs/security-auth.md](docs/security-auth.md) | Authentication, RBAC, Passkeys, TOTP, and `nftables` firewall |
+| [docs/operations-backups.md](docs/operations-backups.md) | Diagnostics, encrypted AES-256-GCM backups, panel migration, and metrics |
 
 ---
 

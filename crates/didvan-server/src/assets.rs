@@ -54,7 +54,7 @@ pub async fn serve_spa(State(state): State<AppState>, uri: Uri) -> impl IntoResp
 
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        "Didvan frontend bundle not built; run `pnpm --dir web build`",
+        "Gozar frontend bundle not built; run `pnpm --dir web build`",
     )
         .into_response()
 }
@@ -63,7 +63,7 @@ pub fn serve_public_sub_html() -> Response {
     let Some(index) = FrontendAssets::get("index.html") else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            "Didvan frontend bundle not built; run `pnpm --dir web build`",
+            "Gozar frontend bundle not built; run `pnpm --dir web build`",
         )
             .into_response();
     };
@@ -106,8 +106,12 @@ fn render_html(prefix: &str, raw: &[u8], public: bool) -> Vec<u8> {
         .replace("href=\"./assets/", &format!("href=\"{prefix}/assets/"))
         .replace("src=\"/assets/", &format!("src=\"{prefix}/assets/"))
         .replace("href=\"/assets/", &format!("href=\"{prefix}/assets/"))
+        .replace("href=\"./logo.svg\"", &format!("href=\"{prefix}/logo.svg\""))
+        .replace("href=\"/logo.svg\"", &format!("href=\"{prefix}/logo.svg\""))
         .replace("href=\"./logo.png\"", &format!("href=\"{prefix}/logo.png\""))
         .replace("href=\"/logo.png\"", &format!("href=\"{prefix}/logo.png\""))
+        .replace("href=\"./logo-192.png\"", &format!("href=\"{prefix}/logo-192.png\""))
+        .replace("href=\"/logo-192.png\"", &format!("href=\"{prefix}/logo-192.png\""))
         .replace(
             "href=\"./manifest.webmanifest\"",
             &format!("href=\"{prefix}/manifest.webmanifest\""),

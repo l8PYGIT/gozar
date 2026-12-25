@@ -1,6 +1,6 @@
 # User Management
 
-Didvan manages multi-protocol client accounts with per-user credentials, live zero-restart core syncing, traffic accounting, and automated quota/expiry enforcement.
+Gozar manages multi-protocol client accounts with per-user credentials, live zero-restart core syncing, crash-safe `THEHOLE_LEDGER` lease enforcement, traffic accounting, and automated quota/expiry enforcement.
 
 ---
 
@@ -18,7 +18,7 @@ Didvan manages multi-protocol client accounts with per-user credentials, live ze
 
 ## Per-Protocol Multi-User Credentials
 
-Each user has a unique `id` (UUID v4), `username`, and `sub_token`. Didvan automatically derives exact protocol-native credentials for every Zurvan Build 83 inbound:
+Each user has a unique `id` (UUID v4), `username`, and `sub_token`. Gozar automatically derives exact protocol-native credentials for every `thehole` inbound:
 
 - **VLESS / VMess:** `user.id` (UUID)
 - **Trojan / Hysteria 2 / Hysteria 1 / AnyTLS / ShadowTLS / DNS Tunnel:** `user.sub_token`

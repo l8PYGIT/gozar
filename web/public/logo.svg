@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <path
+    d="M256 472 V358 L334 313 V215 L256 170 L178 215 V427 L58 358 V154 L256 40 L454 154 V358 L334 427 V361 L394 326 V189 L369 174"
+    stroke="#007BB5"
+    stroke-width="23"
+    stroke-linecap="butt"
+    stroke-linejoin="miter"
+    stroke-miterlimit="6"
+  />
+  <path
+    d="M106.5 182.4 H129.5 V365.5 L106.5 352.2 Z"
+    fill="#007BB5"
+  />
+  <path
+    d="M118 196 V189 L256 109 L288 128"
+    stroke="#007BB5"
+    stroke-width="23"
+    stroke-linecap="butt"
+    stroke-linejoin="miter"
+    stroke-miterlimit="6"
+  />
+  <circle cx="329" cy="151" r="25" fill="#F08700" />
+</svg>

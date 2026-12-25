@@ -17,7 +17,10 @@
     <img src="https://img.shields.io/github/v/release/theholecore/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
   </a>
   <a href="https://github.com/theholecore/gozar/actions/workflows/rustops.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
+    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=master&style=flat-square&label=ci" alt="RustOps CI">
+  </a>
+  <a href="https://theholecore.github.io/fa/">
+    <img src="https://img.shields.io/badge/docs-theholecore.github.io-007BB5?style=flat-square" alt="Official Documentation">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/theholecore/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
@@ -34,7 +37,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>فارسی</strong>
+  <a href="README.md">English</a> · <strong>فارسی</strong> · <a href="https://theholecore.github.io/fa/">وب‌سایت و مستندات</a> · <a href="https://github.com/theholecore/gozar/releases">انتشارها</a>
 </p>
 
 <p align="center">
@@ -154,7 +157,7 @@ docker compose up -d
 
 | نسخه Gozar | شاخه | هسته سازگار `thehole` | توضیحات |
 | :--- | :--- | :--- | :--- |
-| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | شامل تغییرات شاخه Cloudflare Worker WSS؛ در صورت استفاده از ورکر، `thehole` را از شاخه هم‌نام بسازید. |
+| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | روتینگ و اوت‌باند یکپارچه با اسکوپ نود، تنظیمات Mux/Fragment روی هاست، پیش‌نمایش چندفرمتی و پشتیبانی اختیاری Cloudflare Worker WSS. |
 | [`v0.2.0`](https://github.com/theholecore/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | نسخه پایه جفت‌شده با ورکر REALITY و دفتر کل SQLite. |
 
 ---
@@ -179,14 +182,20 @@ bash packaging/package-release.sh
 
 ## مستندات و نقشه راه
 
+وب‌سایت رسمی و مستندات کامل دوزبانه (فارسی و انگلیسی) در **[https://theholecore.github.io/fa/](https://theholecore.github.io/fa/)** در دسترس است.
+
 | سند | توضیح |
 | :--- | :--- |
+| [theholecore.github.io/fa](https://theholecore.github.io/fa/) | صفحه اصلی و پورتال مستندات رسمی دوزبانه (فارسی RTL / انگلیسی) |
+| [docs/getting-started.md](docs/getting-started.md) | نصب از آرشیو ریلیز، استقرار Docker/RustOps، دستورات CLI و اولین ورود |
 | [docs/roadmap/README.md](docs/roadmap/README.md) | نقشه راه کامل مهندسی (موج‌های ۰ تا ۳: هاردنینگ، Xray v26/SRR/QC، ناوگان/Smart IP Limit و ارتقای `thehole`) |
 | [RUSTOPS.md](RUSTOPS.md) | ساخت ایمیج، شبکه خصوصی و استقرار RustOps |
 | [RELEASE.md](RELEASE.md) | راه‌اندازی managed ledger، بازیابی و محدودیت‌های تست |
 | [docs/split-ip.md](docs/split-ip.md) | راهنمای Split-IP با XHTTP، TLS و REALITY |
 | [worker/README.md](worker/README.md) | راهنمای Cloudflare Worker over WSS |
 | [docs/api-reference.md](docs/api-reference.md) | مستندات REST و Provisioning API |
+| [docs/configuration-env.md](docs/configuration-env.md) | مرجع متغیرهای محیطی سرور و ایجنت |
+| [docs/security-auth.md](docs/security-auth.md) | احراز هویت، RBAC، Passkey، TOTP و فایروال `nftables` |
 
 ---
 

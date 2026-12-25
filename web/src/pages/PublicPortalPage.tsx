@@ -28,7 +28,7 @@ import { useI18n } from "@/lib/i18n";
 import { CountryFlag } from "@/components/ui/country-flag";
 import { CopyableField } from "@/components/ui/origin-inputs";
 import { Badge, Button, Card, InlineAlert, Input } from "@/components/ui/primitives";
-import { proxyApi, type ShareUriItem } from "@/lib/api";
+import { getBasePath, proxyApi, type ShareUriItem } from "@/lib/api";
 import {
   EASE_OUT,
   SPRING_RAIL,
@@ -85,7 +85,7 @@ function encodeBase64UrlSafe(input: string): string {
 const CLIENT_APPS: ClientAppItem[] = [
   {
     id: "zurvan",
-    name: "Zurvan Client",
+    name: "thehole Client",
     platforms: ["windows", "macos", "linux", "android", "ios"],
     platformLabel: "Cross-Platform",
     buildHref: (subUrl, profileName) =>
@@ -320,7 +320,7 @@ export function PublicPortalPage({ token }: { token: string }) {
         >
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-[#242424] border border-[#6E6E6E]/25 flex items-center justify-center overflow-hidden">
-              <img src="/logo.png" alt="Gozar" className="h-7 w-7 object-contain" />
+              <img src={`${getBasePath()}/logo.svg`} alt="Gozar" className="h-7 w-7 object-contain" />
             </div>
             <div>
               <div className="text-base font-semibold text-[#FDFDFD]">
@@ -440,7 +440,7 @@ export function PublicPortalPage({ token }: { token: string }) {
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-10 w-10 shrink-0 rounded-xl bg-[#242424] border border-[#6E6E6E]/25 flex items-center justify-center overflow-hidden">
               <img
-                src="/logo.png"
+                src={`${getBasePath()}/logo.svg`}
                 alt="Gozar"
                 className="h-7 w-7 object-contain"
                 onError={(e) => {

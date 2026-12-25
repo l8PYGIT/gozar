@@ -82,8 +82,8 @@ fn valid_clash(doc: &Value, count: usize) -> bool {
     if names.len() != count
         || proxies.len() != count
         || groups.len() != 1 + usize::from(count > 1)
-        || groups[0]["name"] != "Didvan"
-        || doc["rules"][0] != "MATCH,Didvan"
+        || groups[0]["name"] != "Gozar"
+        || doc["rules"][0] != "MATCH,Gozar"
     {
         return false;
     }

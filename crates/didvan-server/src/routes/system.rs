@@ -294,9 +294,13 @@ pub async fn openapi_spec() -> Json<Value> {
     Json(json!({
         "openapi": "3.1.0",
         "info": {
-            "title": "Didvan Control Plane API",
+            "title": "Gozar Control Plane API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Native Rust management API for Zurvan Core"
+            "description": "Memory-safe Rust management API for thehole"
+        },
+        "externalDocs": {
+            "description": "Official Gozar & thehole Documentation",
+            "url": "https://theholecore.github.io"
         },
         "paths": {
             "/api/v1/auth/status": { "get": { "summary": "Check initialization and session state" } },
@@ -305,8 +309,8 @@ pub async fn openapi_spec() -> Json<Value> {
             "/api/v1/inbounds": { "get": { "summary": "List inbounds" }, "post": { "summary": "Create inbound" } },
             "/api/v1/outbounds": { "get": { "summary": "List outbounds" }, "post": { "summary": "Create outbound" } },
             "/api/v1/routing-rules": { "get": { "summary": "List routing rules" }, "post": { "summary": "Create routing rule" } },
-            "/api/v1/config/synthesize": { "get": { "summary": "Synthesize canonical Zurvan TOML" } },
-            "/api/v1/zurvan/reload": { "post": { "summary": "Validate and arc-swap hot reload Zurvan Core" } },
+            "/api/v1/config/synthesize": { "get": { "summary": "Synthesize canonical thehole TOML" } },
+            "/api/v1/zurvan/reload": { "post": { "summary": "Validate and arc-swap hot reload thehole" } },
             "/api/v1/users": { "get": { "summary": "List users" }, "post": { "summary": "Provision user" } },
             "/api/v1/nodes/{id}": { "put": { "summary": "Edit a remote node" }, "delete": { "summary": "Remove a remote node" } },
             "/api/v1/hosts": { "get": { "summary": "List ordered host profiles" }, "put": { "summary": "Save versioned host profiles" } },
@@ -751,7 +755,7 @@ pub async fn restart_panel(
         Json(PanelRestartResponse {
             scheduled: true,
             target_url,
-            message: "Graceful restart scheduled; systemd will bring Didvan back online momentarily."
+            message: "Graceful restart scheduled; systemd will bring Gozar back online momentarily."
                 .to_owned(),
         }),
     ))

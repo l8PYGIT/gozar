@@ -1,6 +1,6 @@
 # API Reference
 
-All panel API routes are mounted under `/api/v1` (and also under `<DIDVAN_PANEL_PATH>/api/v1` when a stealth path is configured). Interactive OpenAPI specification is served at `GET /api/v1/openapi.json`.
+All Gozar API routes are mounted under `/api/v1` (and also under `<DIDVAN_PANEL_PATH>/api/v1` when a stealth path is configured). Machine-readable OpenAPI 3.1 specification is served at `GET /api/v1/openapi.json`, and full interactive guides are published at [https://theholecore.github.io/docs/panel/api-reference](https://theholecore.github.io/docs/panel/api-reference).
 
 ---
 
@@ -25,14 +25,14 @@ All panel API routes are mounted under `/api/v1` (and also under `<DIDVAN_PANEL_
 
 ---
 
-## Zurvan Core Control Plane
+## `thehole` Core Control Plane
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/zurvan/status` | Supervisor state, PID, restart count, and live `health` |
-| `POST` | `/api/v1/zurvan/start` | Start local Zurvan Core |
-| `POST` | `/api/v1/zurvan/stop` | Stop local Zurvan Core |
-| `POST` | `/api/v1/zurvan/restart` | Restart local Zurvan Core |
+| `POST` | `/api/v1/zurvan/start` | Start local `thehole` process |
+| `POST` | `/api/v1/zurvan/stop` | Stop local `thehole` process |
+| `POST` | `/api/v1/zurvan/restart` | Restart local `thehole` process |
 | `POST` | `/api/v1/zurvan/reload` | Validate (`zurvan check`), persist, and apply `zurvan.toml` |
 | `GET` | `/api/v1/zurvan/doctor` | Run `zurvan doctor` diagnostics |
 | `POST` | `/api/v1/zurvan/keygen` | Run raw `zurvan keygen` |
@@ -85,7 +85,7 @@ All panel API routes are mounted under `/api/v1` (and also under `<DIDVAN_PANEL_
 | `GET` | `/api/v1/public/sub/{token}` | Public portal JSON data |
 | `GET/POST` | `/api/v1/nodes` | List or register fleet nodes |
 | `POST` | `/api/v1/agent/heartbeat` | Edge node heartbeat ingestion |
-| `GET` | `/api/v1/agent/sync` | Synthesized `zurvan.toml` + SHA-256 hash for `didvan-agent` |
+| `GET` | `/api/v1/agent/sync` | Synthesized `zurvan.toml` + SHA-256 hash for `gozar-agent` (`didvan-agent`) |
 | `GET/POST` | `/api/v1/firewall/bans` | List or add IP/CIDR bans |
 | `GET` | `/api/v1/firewall/nftables-preview` | Preview `nftables` ruleset |
 | `POST` | `/api/v1/firewall/apply` | Apply `nftables` ruleset on host |

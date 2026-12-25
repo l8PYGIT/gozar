@@ -430,7 +430,7 @@ pub async fn totp_enroll(
         .set_admin_totp_pending(auth.admin.id, &secret_enc, &recovery_enc)
         .await?;
 
-    let otpauth_uri = totp::build_otpauth_uri("Didvan", &auth.admin.username, &secret);
+    let otpauth_uri = totp::build_otpauth_uri("Gozar", &auth.admin.username, &secret);
     Ok(Json(TotpEnrollResponse {
         secret_base32: secret,
         otpauth_uri,

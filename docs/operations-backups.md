@@ -1,12 +1,12 @@
 # Operations & Backups
 
-Didvan includes built-in diagnostics, live connection inspection, encrypted backups, multi-channel notifications, panel migration, and Prometheus metrics.
+Gozar includes built-in diagnostics, live connection inspection, encrypted backups, multi-channel notifications, panel migration, and Prometheus metrics.
 
 ---
 
 ## Live Diagnostics & Connection Inspector
 
-Available on the **Zurvan** page (`/zurvan`):
+Available on the **thehole** diagnostics page (`/zurvan`):
 - **Live Active Connections (`GET /api/v1/zurvan/connections`):** Real-time table of active proxy sessions (Session ID, Inbound, Destination, Upload/Download bytes) with 1-click **Kill** (`DELETE /api/v1/zurvan/sessions/{id}`).
 - **Host Doctor (`GET /api/v1/zurvan/doctor`):** Runs `zurvan doctor` to inspect kernel capabilities (`splice`, `kTLS`, `io_uring`, BBR, IPv6, hardware crypto).
 - **Credential Workshop (`POST /api/v1/zurvan/keygen/structured`):** Generates UUIDs, REALITY X25519 keypairs + Short IDs, VLESS `mlkem768x25519plus` decryption/encryption pairs, WireGuard keypairs, SS-2022 PSKs, and DNSTT Noise keys.

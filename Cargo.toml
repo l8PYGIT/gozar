@@ -13,7 +13,10 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.90"
 license = "AGPL-3.0-only"
-authors = ["Didvan Contributors"]
+authors = ["theholecore Contributors"]
+homepage = "https://theholecore.github.io"
+documentation = "https://theholecore.github.io/docs/introduction/overview"
+repository = "https://github.com/theholecore/gozar"
 
 [workspace.dependencies]
 didvan-shared = { path = "crates/didvan-shared" }
