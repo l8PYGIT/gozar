@@ -19,8 +19,10 @@ impl Database {
     ) -> Result<bool, DbError> {
         let tags =
             serde_json::to_string(&req.tags).map_err(|e| DbError::InvalidData(e.to_string()))?;
-        let result=sqlx::query("UPDATE OR IGNORE nodes SET name=?, address=?, api_port=?, tags_json=?, country_code=?, lat=?, lon=? WHERE id=? AND is_local=0")
-            .bind(req.name.trim()).bind(req.address.trim()).bind(i64::from(req.api_port)).bind(tags)
+        let allowed_ips = serde_json::to_string(&req.allowed_ips)
+            .map_err(|e| DbError::InvalidData(e.to_string()))?;
+        let result=sqlx::query("UPDATE OR IGNORE nodes SET name=?, address=?, api_port=?, tags_json=?, allowed_ips_json=?, country_code=?, lat=?, lon=? WHERE id=? AND is_local=0")
+            .bind(req.name.trim()).bind(req.address.trim()).bind(i64::from(req.api_port)).bind(tags).bind(allowed_ips)
             .bind(&req.country_code).bind(req.lat).bind(req.lon).bind(id.to_string()).execute(self.pool()).await?;
         Ok(result.rows_affected() == 1)
     }

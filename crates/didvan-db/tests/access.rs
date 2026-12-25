@@ -65,6 +65,7 @@ async fn node_caps_do_not_rewrite_lifetime_usage() -> Result {
             country_code: None,
             lat: None,
             lon: None,
+            allowed_ips: vec![],
         })
         .await?;
     db.control_nodes(
@@ -158,6 +159,7 @@ async fn device_slots_and_core_profiles() -> Result {
             country_code: None,
             lat: None,
             lon: None,
+            allowed_ips: vec![],
         })
         .await?;
     let ib = db

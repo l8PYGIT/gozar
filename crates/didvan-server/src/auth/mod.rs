@@ -212,6 +212,7 @@ pub async fn resolve_auth_from_api_key(
     let edge = key_rec
         .name
         .strip_prefix("edge:")
+        .and_then(|rest| rest.split(':').next())
         .and_then(|id| uuid::Uuid::parse_str(id).ok());
     let Some(owner_id) = key_rec.created_by else {
         return Ok(None);

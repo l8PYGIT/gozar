@@ -1131,7 +1131,7 @@ impl Database {
         let rows = sqlx::query(
             "SELECT id, name, address, api_port, is_local, status, tags_json, country_code, \
              lat, lon, active_connections, cpu_percent, memory_used_bytes, \
-             traffic_up_bytes, traffic_down_bytes, last_seen_at, created_at \
+             traffic_up_bytes, traffic_down_bytes, allowed_ips_json, last_seen_at, created_at \
              FROM nodes ORDER BY is_local DESC, created_at ASC",
         )
         .fetch_all(self.pool())
@@ -1143,9 +1143,11 @@ impl Database {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let tags_json = serde_json::to_string(&req.tags).unwrap_or_else(|_| "[]".to_owned());
+        let allowed_ips_json =
+            serde_json::to_string(&req.allowed_ips).unwrap_or_else(|_| "[]".to_owned());
         sqlx::query(
-            "INSERT INTO nodes (id, name, address, api_port, is_local, status, tags_json, country_code, lat, lon, created_at) \
-             VALUES (?1, ?2, ?3, ?4, 0, 'provisioning', ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO nodes (id, name, address, api_port, is_local, status, tags_json, country_code, lat, lon, allowed_ips_json, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 0, 'provisioning', ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(id.to_string())
         .bind(req.name.trim())
@@ -1155,6 +1157,7 @@ impl Database {
         .bind(req.country_code.as_deref())
         .bind(req.lat)
         .bind(req.lon)
+        .bind(&allowed_ips_json)
         .bind(now.to_rfc3339())
         .execute(self.pool())
         .await?;
@@ -1175,6 +1178,7 @@ impl Database {
             memory_used_bytes: 0,
             traffic_up_bytes: 0,
             traffic_down_bytes: 0,
+            allowed_ips: req.allowed_ips.clone(),
             last_seen_at: None,
             created_at: now,
         })
@@ -1470,6 +1474,10 @@ fn parse_node_row(row: &sqlx::sqlite::SqliteRow) -> Result<NodeRecord, DbError> 
     let mem_i: i64 = row.try_get("memory_used_bytes").unwrap_or(0);
     let up_i: i64 = row.try_get("traffic_up_bytes").unwrap_or(0);
     let down_i: i64 = row.try_get("traffic_down_bytes").unwrap_or(0);
+    let allowed_raw: String = row
+        .try_get("allowed_ips_json")
+        .unwrap_or_else(|_| "[]".to_owned());
+    let allowed_ips: Vec<String> = serde_json::from_str(&allowed_raw).unwrap_or_default();
     Ok(NodeRecord {
         id: parse_uuid(&id_str)?,
         name: row.try_get("name")?,
@@ -1486,6 +1494,7 @@ fn parse_node_row(row: &sqlx::sqlite::SqliteRow) -> Result<NodeRecord, DbError> 
         memory_used_bytes: u64::try_from(mem_i).unwrap_or(0),
         traffic_up_bytes: u64::try_from(up_i).unwrap_or(0),
         traffic_down_bytes: u64::try_from(down_i).unwrap_or(0),
+        allowed_ips,
         last_seen_at: seen_str.as_deref().map(parse_dt).transpose()?,
         created_at: parse_dt(&created_str)?,
     })

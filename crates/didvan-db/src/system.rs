@@ -68,6 +68,46 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    pub async fn rotate_edge_api_key(
+        &self,
+        node_id: Uuid,
+        key_prefix: &str,
+        key_hash: &str,
+        created_by: Option<Uuid>,
+    ) -> Result<ApiKeyView, DbError> {
+        let exact_name = format!("edge:{node_id}");
+        let prefix_pattern = format!("edge:{node_id}:%");
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM api_keys WHERE name = ?1 OR name LIKE ?2")
+            .bind(&exact_name)
+            .bind(&prefix_pattern)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO api_keys (id, name, key_prefix, key_hash, scope, created_by, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 'read_only', ?5, ?6)",
+        )
+        .bind(id.to_string())
+        .bind(&exact_name)
+        .bind(key_prefix)
+        .bind(key_hash)
+        .bind(created_by.map(|u| u.to_string()))
+        .bind(now.to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ApiKeyView {
+            id,
+            name: exact_name,
+            key_prefix: key_prefix.to_owned(),
+            scope: "read_only".to_owned(),
+            last_used_at: None,
+            created_at: now,
+        })
+    }
+
     pub async fn get_api_key_by_hash(
         &self,
         key_hash: &str,

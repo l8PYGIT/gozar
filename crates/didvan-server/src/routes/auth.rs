@@ -27,18 +27,40 @@ pub struct AuditQuery {
     pub limit: Option<i64>,
 }
 
-fn client_ip(headers: &HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
+pub(crate) fn client_ip_addr(
+    headers: &HeaderMap,
+    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> std::net::IpAddr {
     let peer_ip = addr.map(|Extension(ConnectInfo(s))| s.ip());
-    if peer_ip.is_some_and(|ip| ip.is_loopback())
+    if peer_ip.is_none_or(|ip| ip.is_loopback())
         && let Some(forwarded) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
         && let Some(first) = forwarded.split(',').next()
+        && let Ok(parsed) = first.trim().parse::<std::net::IpAddr>()
     {
-        let trimmed = first.trim();
-        if trimmed.parse::<std::net::IpAddr>().is_ok() {
-            return trimmed.to_owned();
-        }
+        return parsed.to_canonical();
     }
-    peer_ip.map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string())
+    peer_ip.map_or_else(
+        || std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        |ip| ip.to_canonical(),
+    )
+}
+
+fn client_ip(headers: &HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
+    client_ip_addr(headers, addr).to_string()
+}
+
+fn alert_failed_login(state: &AppState, ip: &str, method: &str) {
+    let attempts = state.login_limiter.attempt_count(ip);
+    if attempts >= 3 {
+        crate::accounting::publish_alert_with_cooldown(
+            &state.events,
+            &format!("admin_login_failed:{ip}"),
+            std::time::Duration::from_secs(600),
+            AlertSeverity::Critical,
+            "Repeated Failed Admin Logins",
+            format!("{attempts} failed admin {method} attempts detected from {ip}"),
+        );
+    }
 }
 
 fn user_agent(headers: &HeaderMap) -> String {
@@ -205,12 +227,14 @@ pub async fn login(
 ) -> Result<(CookieJar, Json<LoginResponse>), ApiError> {
     let ip = client_ip(&headers, peer);
     if !state.login_limiter.check_and_record(&ip) {
+        alert_failed_login(&state, &ip, "password login");
         return Err(ApiError::TooManyRequests(
             "too many failed login attempts; try again later".to_owned(),
         ));
     }
 
     let Some(admin) = state.db.get_admin_by_username(req.username.trim()).await? else {
+        alert_failed_login(&state, &ip, "password login");
         return Err(ApiError::Unauthorized("invalid credentials".to_owned()));
     };
     if !admin.is_active || !password::verify_password(&req.password, &admin.password_hash) {
@@ -226,6 +250,7 @@ pub async fn login(
                 "{}",
             )
             .await;
+        alert_failed_login(&state, &ip, "password login");
         return Err(ApiError::Unauthorized("invalid credentials".to_owned()));
     }
 
@@ -251,6 +276,7 @@ pub async fn login(
             verified = codes.iter().any(|c| c.eq_ignore_ascii_case(code.trim()));
         }
         if !verified {
+            alert_failed_login(&state, &ip, "2FA login");
             return Err(ApiError::Unauthorized("invalid 2FA code".to_owned()));
         }
     }
@@ -300,6 +326,7 @@ pub async fn login_with_api_key(
 ) -> Result<(CookieJar, Json<LoginResponse>), ApiError> {
     let ip = client_ip(&headers, peer);
     if !state.login_limiter.check_and_record(&ip) {
+        alert_failed_login(&state, &ip, "API key login");
         return Err(ApiError::TooManyRequests(
             "too many failed login attempts; try again later".to_owned(),
         ));
@@ -307,14 +334,17 @@ pub async fn login_with_api_key(
 
     let raw_key = req.api_key.trim();
     if raw_key.is_empty() {
+        alert_failed_login(&state, &ip, "API key login");
         return Err(ApiError::Unauthorized("invalid API key".to_owned()));
     }
 
     let Some(ctx) = resolve_auth_from_api_key(&state, raw_key).await? else {
+        alert_failed_login(&state, &ip, "API key login");
         return Err(ApiError::Unauthorized("invalid API key".to_owned()));
     };
 
     if ctx.scope.as_deref() != Some("full_admin") || ctx.edge.is_some() {
+        alert_failed_login(&state, &ip, "API key login");
         return Err(ApiError::Forbidden(
             "scoped keys cannot start panel sessions".into(),
         ));
@@ -775,6 +805,7 @@ pub async fn passkey_login_finish(
 ) -> Result<(CookieJar, Json<LoginResponse>), ApiError> {
     let ip = client_ip(&headers, peer);
     if !state.login_limiter.check_and_record(&ip) {
+        alert_failed_login(&state, &ip, "passkey login");
         return Err(ApiError::TooManyRequests(
             "too many failed login attempts; try again later".to_owned(),
         ));
@@ -794,9 +825,11 @@ pub async fn passkey_login_finish(
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| ApiError::BadRequest("missing challenge in clientDataJSON".to_owned()))?;
     let Some((_, (_, created_at))) = state.passkey_challenges.remove(challenge) else {
+        alert_failed_login(&state, &ip, "passkey login");
         return Err(ApiError::Unauthorized("invalid or expired passkey challenge".to_owned()));
     };
     if created_at.elapsed() > std::time::Duration::from_secs(300) {
+        alert_failed_login(&state, &ip, "passkey login");
         return Err(ApiError::Unauthorized("passkey challenge expired".to_owned()));
     }
 
@@ -805,10 +838,16 @@ pub async fn passkey_login_finish(
         .get_passkey_by_credential_id(req.credential_id.trim())
         .await?
     else {
+        alert_failed_login(&state, &ip, "passkey login");
         return Err(ApiError::Unauthorized("unknown passkey credential".to_owned()));
     };
 
-    verify_passkey_signature(&public_key, &auth_data_bytes, &client_data_bytes, &sig_bytes)?;
+    if let Err(err) =
+        verify_passkey_signature(&public_key, &auth_data_bytes, &client_data_bytes, &sig_bytes)
+    {
+        alert_failed_login(&state, &ip, "passkey login");
+        return Err(err);
+    }
 
     let new_sign_count = if auth_data_bytes.len() >= 37 {
         let counter = u32::from_be_bytes([

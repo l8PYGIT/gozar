@@ -61,6 +61,43 @@ pub async fn create_api_key(
     Ok((StatusCode::CREATED, Json(CreateApiKeyResponse { key, raw_token })))
 }
 
+pub async fn rotate_node_agent_key(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<CreateApiKeyResponse>), ApiError> {
+    auth.require_role(AdminRole::SuperAdmin)?;
+    let node = state
+        .db
+        .list_nodes()
+        .await?
+        .into_iter()
+        .find(|n| !n.is_local && n.id == id)
+        .ok_or_else(|| ApiError::NotFound("remote node not found".to_owned()))?;
+    let raw_secret = password::generate_token();
+    let raw_token = format!("dv_live_{raw_secret}");
+    let prefix = raw_token.chars().take(14).collect::<String>();
+    let hash = password::sha256_hex(&raw_token);
+    let key = state
+        .db
+        .rotate_edge_api_key(node.id, &prefix, &hash, Some(auth.admin.id))
+        .await?;
+    let details = json!({ "node_name": node.name, "key_prefix": prefix }).to_string();
+    let _ = state
+        .db
+        .insert_audit_log(
+            Some(auth.admin.id),
+            Some(&auth.admin.username),
+            "node.agent_key_rotated",
+            "node",
+            Some(&node.id.to_string()),
+            "internal",
+            &details,
+        )
+        .await;
+    Ok((StatusCode::CREATED, Json(CreateApiKeyResponse { key, raw_token })))
+}
+
 pub async fn delete_api_key(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -950,6 +987,21 @@ pub async fn restore_backup(
                 .and_then(Value::as_str)
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
+            let allowed_ips: Vec<String> = item
+                .get("allowed_ips")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .or_else(|| {
+                    item.get("allowed_ips_json")
+                        .and_then(Value::as_str)
+                        .and_then(|s| serde_json::from_str(s).ok())
+                })
+                .unwrap_or_default();
             let req_node = CreateNodeRequest {
                 name: name.to_owned(),
                 address: address.to_owned(),
@@ -965,6 +1017,7 @@ pub async fn restore_backup(
                 lat: item.get("lat").and_then(Value::as_f64),
                 lon: item.get("lon").and_then(Value::as_f64),
                 tags,
+                allowed_ips,
             };
             if let Ok(saved) = state.db.create_node(&req_node).await {
                 remap.insert(item["id"].as_str().unwrap_or_default().to_owned(), saved.id);

@@ -1,12 +1,94 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
+use dashmap::DashMap;
 use didvan_db::{Database, SecretVault};
 use didvan_shared::{AlertSeverity, WsServerEvent};
 use didvan_zurvan::ZurvanBridge;
 use serde_json::Value;
 
 use crate::telemetry::EventBus;
+
+fn alert_cooldowns() -> &'static DashMap<String, Instant> {
+    static MAP: OnceLock<DashMap<String, Instant>> = OnceLock::new();
+    MAP.get_or_init(DashMap::new)
+}
+
+fn dispatch_dedup() -> &'static DashMap<String, Instant> {
+    static MAP: OnceLock<DashMap<String, Instant>> = OnceLock::new();
+    MAP.get_or_init(DashMap::new)
+}
+
+pub fn publish_alert_with_cooldown(
+    events: &EventBus,
+    cooldown_key: &str,
+    cooldown: Duration,
+    severity: AlertSeverity,
+    title: impl Into<String>,
+    message: impl Into<String>,
+) -> bool {
+    let now = Instant::now();
+    let map = alert_cooldowns();
+    if let Some(last) = map.get(cooldown_key)
+        && now.duration_since(*last) < cooldown
+    {
+        return false;
+    }
+    map.insert(cooldown_key.to_owned(), now);
+    events.publish_alert(severity, title, message);
+    true
+}
+
+pub fn clear_alert_cooldown(cooldown_key: &str) {
+    alert_cooldowns().remove(cooldown_key);
+}
+
+fn canonical_event_slug(title: &str) -> Option<&'static str> {
+    match title {
+        "Node Offline" => Some("node_offline"),
+        "Node Quota Warning" => Some("node_quota"),
+        "User Expired" => Some("user_expired"),
+        "User Quota Exhausted" => Some("user_limited"),
+        "Repeated Failed Admin Logins" => Some("admin_login_failed"),
+        _ => None,
+    }
+}
+
+pub async fn check_node_quota_alerts(db: &Database, events: &EventBus) {
+    let Ok(controls) = db.controls().await else {
+        return;
+    };
+    let Ok(nodes) = db.list_nodes().await else {
+        return;
+    };
+    let names: HashMap<uuid::Uuid, String> = nodes.into_iter().map(|n| (n.id, n.name)).collect();
+    for ctrl in controls {
+        let key = format!("node_quota:{}", ctrl.id);
+        if ctrl.cap <= 0 {
+            clear_alert_cooldown(&key);
+            continue;
+        }
+        let used = u128::try_from(ctrl.used.max(0)).unwrap_or(0);
+        let cap = u128::try_from(ctrl.cap).unwrap_or(1);
+        if used.saturating_mul(100) >= cap.saturating_mul(90) {
+            let pct = used.saturating_mul(100) / cap;
+            let node_name = names
+                .get(&ctrl.id)
+                .map_or("unknown", String::as_str);
+            publish_alert_with_cooldown(
+                events,
+                &key,
+                Duration::from_secs(3600),
+                AlertSeverity::Warning,
+                "Node Quota Warning",
+                format!("Edge node '{node_name}' has consumed {pct}% of its traffic quota"),
+            );
+        } else {
+            clear_alert_cooldown(&key);
+        }
+    }
+}
 
 pub fn spawn_notification_dispatcher(
     db: Database,
@@ -28,17 +110,30 @@ pub fn spawn_notification_dispatcher(
                         AlertSeverity::Critical => "critical",
                     };
                     let title_lower = alert.title.to_ascii_lowercase();
+                    let slug = canonical_event_slug(&alert.title);
                     for (ch_type, cfg_enc, events_json) in channels {
                         let filters: Vec<String> =
                             serde_json::from_str(&events_json).unwrap_or_else(|_| vec!["*".to_owned()]);
                         let matched = filters.iter().any(|f| {
                             let fl = f.trim().to_ascii_lowercase();
-                            fl == "*" || fl == severity_str || title_lower.contains(&fl)
+                            fl == "*"
+                                || fl == severity_str
+                                || slug.is_some_and(|s| fl == s)
+                                || (!fl.is_empty() && title_lower.contains(&fl))
                         });
                         if !matched {
                             continue;
                         }
                         if let Ok(cfg_json) = vault.decrypt(&cfg_enc) {
+                            let cfg_hash = crate::auth::password::sha256_hex(&format!("{ch_type}:{cfg_json}"));
+                            let dedup_key = format!("{cfg_hash}:{}:{}", alert.title, alert.message);
+                            let now = Instant::now();
+                            if let Some(last) = dispatch_dedup().get(&dedup_key)
+                                && now.duration_since(*last) < Duration::from_secs(60)
+                            {
+                                continue;
+                            }
+                            dispatch_dedup().insert(dedup_key, now);
                             let title = alert.title.clone();
                             let message = alert.message.clone();
                             tokio::spawn(async move {
@@ -180,9 +275,19 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
                             continue;
                         }
                     }
-                    match db.apply_snapshot(None, &stats).await {
-                        Ok(disabled) => {
+                    match db.apply_snapshot_detailed(None, &stats).await {
+                        Ok((disabled, newly_limited)) => {
                             sync_inbounds |= !disabled.is_empty();
+                            for username in newly_limited {
+                                publish_alert_with_cooldown(
+                                    &events,
+                                    &format!("user_limited:{username}"),
+                                    Duration::from_secs(1800),
+                                    AlertSeverity::Warning,
+                                    "User Quota Exhausted",
+                                    format!("User '{username}' reached traffic limit and was marked limited"),
+                                );
+                            }
                             if crate::sync::managed()
                                 && let Err(err) =
                                     crate::sync::renew_local(&state, stats.runtime_id, stats.applied_lease).await
@@ -200,8 +305,20 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
                     Ok(count) => sync_inbounds |= count > 0,
                     Err(err) => tracing::warn!(%err, "traffic reset failed"),
                 }
-                if let Err(err) = db.expire_overdue_users().await {
-                    tracing::warn!(%err, "expiry processing failed");
+                match db.expire_overdue_users().await {
+                    Ok(expired_users) => {
+                        for username in expired_users {
+                            publish_alert_with_cooldown(
+                                &events,
+                                &format!("user_expired:{username}"),
+                                Duration::from_secs(1800),
+                                AlertSeverity::Info,
+                                "User Expired",
+                                format!("User '{username}' subscription expired and was deactivated"),
+                            );
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "expiry processing failed"),
                 }
                 if let Err(err) = crate::sync::drain_revocations(&state).await {
                     tracing::warn!(%err, "revocation pending, will retry");
@@ -233,13 +350,17 @@ pub fn spawn_accounting_task(state: crate::state::AppState) {
 
             if let Ok(offline_nodes) = db.mark_stale_nodes_offline(60).await {
                 for node_name in offline_nodes {
-                    events.publish_alert(
+                    publish_alert_with_cooldown(
+                        &events,
+                        &format!("node_offline:{node_name}"),
+                        Duration::from_secs(600),
                         AlertSeverity::Warning,
                         "Node Offline",
                         format!("Edge node '{node_name}' missed heartbeats for >60s and was marked offline"),
                     );
                 }
             }
+            check_node_quota_alerts(&db, &events).await;
         }
     });
 }

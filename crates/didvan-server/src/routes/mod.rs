@@ -194,6 +194,10 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/nodes/{id}", delete(ops::delete_node).put(ops::update_node))
         .route("/nodes/{id}/inbounds", put(ops::set_edge_inbounds))
+        .route(
+            "/nodes/{id}/agent-key/rotate",
+            post(system::rotate_node_agent_key),
+        )
         .route("/agent/heartbeat", post(ops::agent_heartbeat))
         .route("/agent/traffic/snapshot", post(ops::agent_traffic_report))
         .route("/agent/sync", get(ops::agent_sync))

@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { useQuery } from "@tanstack/react-query";
 import createGlobe from "cobe";
-import { Activity, Globe2, KeyRound, MapPin, Pencil, Plus, Radar, Server, Terminal, X } from "lucide-react";
+import { Activity, Globe2, KeyRound, MapPin, Pencil, Plus, Radar, Server, ShieldCheck, Terminal, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -72,6 +72,7 @@ export function NodesPage() {
   const [address, setAddress] = useState("");
   const [apiPort, setApiPort] = useState("9090");
   const [tags, setTags] = useState("");
+  const [allowedIps, setAllowedIps] = useState("");
   const [cityIdx, setCityIdx] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -86,6 +87,12 @@ export function NodesPage() {
   const [connectNode, setConnectNode] = useState<NodeRecord | null>(null);
   const [issuedKey, setIssuedKey] = useState<string | null>(null);
   const [issuingKey, setIssuingKey] = useState(false);
+  const [revokingKeyId, setRevokingKeyId] = useState<string | null>(null);
+  const apiKeysQuery = useQuery({
+    queryKey: ["api-keys"],
+    queryFn: systemApi.listApiKeys,
+    enabled: Boolean(connectNode),
+  });
   const [showLocalSessions, setShowLocalSessions] = useState(false);
   const [killingSession, setKillingSession] = useState<number | null>(null);
   const localSessions = useQuery({
@@ -96,21 +103,46 @@ export function NodesPage() {
   });
   const fa = fleet.fa;
 
-  const generateAgentKey = async (node: NodeRecord) => {
+  const nodeEdgeKeys = connectNode
+    ? (apiKeysQuery.data ?? []).filter(
+        (k) =>
+          k.name === `edge:${connectNode.id}` ||
+          k.name.startsWith(`edge:${connectNode.id}:`),
+      )
+    : [];
+
+  const rotateAgentKey = async (node: NodeRecord) => {
     if (issuingKey) return;
     setIssuingKey(true);
     try {
-      const res = await systemApi.createApiKey(`edge:${node.id}`, "read_only");
+      const res = await opsApi.rotateNodeAgentKey(node.id);
       setIssuedKey(res.raw_token);
+      void apiKeysQuery.refetch();
       toast.success(
         fa
-          ? `کلید اختصاصی نود «${node.name}» ساخته شد (فقط یک بار نمایش داده می‌شود)`
-          : `Scoped key generated for '${node.name}' (shown once)`,
+          ? `کلید اختصاصی نود «${node.name}» صادر/تعویض شد (فقط یک بار نمایش داده می‌شود)`
+          : `Scoped key rotated for '${node.name}' (shown once)`,
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to generate node key");
+      const msg = err instanceof Error ? err.message : "Failed to rotate node key";
+      toast.error(msg);
+      throw err;
     } finally {
       setIssuingKey(false);
+    }
+  };
+
+  const revokeEdgeKey = async (keyId: string) => {
+    if (revokingKeyId) return;
+    setRevokingKeyId(keyId);
+    try {
+      await systemApi.deleteApiKey(keyId);
+      void apiKeysQuery.refetch();
+      toast.success(fa ? "کلید نود باطل شد" : "Node key revoked");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to revoke node key");
+    } finally {
+      setRevokingKeyId(null);
     }
   };
 
@@ -182,6 +214,7 @@ export function NodesPage() {
     setAddress(node?.address ?? "");
     setApiPort(String(node?.api_port ?? 9090));
     setTags(node ? JSON.parse(node.tags_json).join(", ") : "");
+    setAllowedIps((node?.allowed_ips ?? []).join(", "));
     setCityIdx(node ? -1 : 0);
     setErrorMsg(null);
     setOpen(true);
@@ -248,6 +281,10 @@ export function NodesPage() {
         tags: tags
           .split(/[,،]/)
           .map((t) => t.trim())
+          .filter(Boolean),
+        allowed_ips: allowedIps
+          .split(/[,،\n]/)
+          .map((s) => s.trim())
           .filter(Boolean),
         country_code: city.cc,
         lat: city.lat,
@@ -429,6 +466,18 @@ export function NodesPage() {
                   />
                 </label>
               </div>
+              <label className="block">
+                {fa
+                  ? "IP یا CIDR مجاز Agent (اختیاری)"
+                  : "Allowed Agent Source IPs / CIDRs (Optional)"}
+                <Input
+                  dir="ltr"
+                  value={allowedIps}
+                  onChange={(e) => setAllowedIps(e.target.value)}
+                  placeholder="198.51.100.10, 203.0.113.0/24"
+                  className="font-mono"
+                />
+              </label>
               {editing && name.trim() !== editing.name && (
                 <p className="text-[#F08700]">
                   {fa
@@ -546,6 +595,14 @@ export function NodesPage() {
                         </Badge>
                         {n.is_local && (
                           <Badge tone="grey">{t("Primary")}</Badge>
+                        )}
+                        {(n.allowed_ips?.length ?? 0) > 0 && (
+                          <Badge tone="blue" className="font-mono">
+                            <ShieldCheck size={11} />
+                            {fa
+                              ? `IP قفل‌شده · ${n.allowed_ips?.length ?? 0}`
+                              : `IP Pinned · ${n.allowed_ips?.length ?? 0}`}
+                          </Badge>
                         )}
                         {probes[n.id] && (
                           <Badge
@@ -835,27 +892,83 @@ export function NodesPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="font-semibold text-[#FDFDFD]">
-                          {fa ? "۱. ساخت کلید اختصاصی نود" : "1. Issue Scoped Node Key"}
+                          {fa ? "۱. مدیریت کلید اختصاصی نود" : "1. Scoped Node Key Lifecycle"}
                         </div>
                         <div className="text-[11px] text-[#FDFDFD]/60 font-mono mt-0.5">
-                          edge:{connectNode.id} · read_only
+                          edge:{connectNode.id} · Read Only
                         </div>
                       </div>
-                      <Button
-                        size="sm"
-                        disabled={issuingKey}
-                        onClick={() => void generateAgentKey(connectNode)}
-                      >
-                        <KeyRound size={14} />
-                        {issuedKey
-                          ? fa
-                            ? "تولید کلید جدید"
-                            : "Regenerate Key"
-                          : fa
-                            ? "ساخت کلید اختصاصی"
-                            : "Generate Node Key"}
-                      </Button>
+                      {nodeEdgeKeys.length > 0 ? (
+                        <ConfirmAction
+                          label={fa ? "ابطال و تعویض کلید" : "Revoke & Rotate Key"}
+                          description={
+                            fa
+                              ? `${nodeEdgeKeys.length} کلید فعلی بلافاصله باطل و یک کلید جدید برای «${connectNode.name}» صادر می‌شود.`
+                              : `Immediately revoke ${nodeEdgeKeys.length} existing key(s) and issue a new key for '${connectNode.name}'.`
+                          }
+                          disabled={issuingKey}
+                          run={async () => {
+                            await rotateAgentKey(connectNode);
+                          }}
+                        />
+                      ) : (
+                        <Button
+                          size="sm"
+                          disabled={issuingKey}
+                          onClick={() => void rotateAgentKey(connectNode).catch(() => undefined)}
+                        >
+                          <KeyRound size={14} />
+                          {fa ? "ساخت کلید اختصاصی" : "Issue Node Key"}
+                        </Button>
+                      )}
                     </div>
+                    {apiKeysQuery.isPending ? (
+                      <div className="text-[11px] text-[#FDFDFD]/55">
+                        {fa ? "در حال بررسی کلیدهای فعال…" : "Loading active keys…"}
+                      </div>
+                    ) : nodeEdgeKeys.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {nodeEdgeKeys.map((k) => (
+                          <div
+                            key={k.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6E6E6E]/25 bg-[#242424] px-3 py-2"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div dir="ltr" className="font-mono text-[11px] text-[#FDFDFD]">
+                                {k.key_prefix}…
+                              </div>
+                              <div className="font-mono text-[10px] text-[#FDFDFD]/55">
+                                {fa ? "ایجاد: " : "Created: "}
+                                {new Date(k.created_at).toLocaleString(fa ? "fa-IR" : "en")}
+                                {" · "}
+                                {fa ? "آخرین استفاده: " : "Last Used: "}
+                                {k.last_used_at
+                                  ? new Date(k.last_used_at).toLocaleString(fa ? "fa-IR" : "en")
+                                  : fa
+                                    ? "استفاده‌نشده"
+                                    : "Never Used"}
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-[#F08700]"
+                              disabled={revokingKeyId === k.id}
+                              onClick={() => void revokeEdgeKey(k.id)}
+                            >
+                              <Trash2 size={13} />
+                              {fa ? "ابطال" : "Revoke"}
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-[#FDFDFD]/55">
+                        {fa
+                          ? "هنوز کلیدی برای این نود صادر نشده است."
+                          : "No active key issued for this node yet."}
+                      </div>
+                    )}
                     {issuedKey && (
                       <CopyableField
                         label="DIDVAN_API_KEY"

@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::{Duration as StdDuration, Instant};
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{Duration, Utc};
 use didvan_shared::{
@@ -930,6 +930,23 @@ async fn prepare_node(req: &mut CreateNodeRequest) -> Result<(), ApiError> {
     if req.name.trim().is_empty() || req.address.trim().is_empty() {
         return Err(ApiError::BadRequest("node name and address are required".to_owned()));
     }
+    let mut normalized_ips = Vec::new();
+    for raw in &req.allowed_ips {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let valid = validate_ip_or_cidr(trimmed)?;
+        if !normalized_ips.contains(&valid) {
+            normalized_ips.push(valid);
+        }
+    }
+    if normalized_ips.len() > 64 {
+        return Err(ApiError::BadRequest(
+            "allowed_ips supports at most 64 IP/CIDR entries".to_owned(),
+        ));
+    }
+    req.allowed_ips = normalized_ips;
     let missing_cc = req
         .country_code
         .as_deref()
@@ -987,17 +1004,76 @@ pub async fn delete_node(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn agent_node(state: &AppState, auth: &AuthContext) -> Result<NodeRecord, ApiError> {
+fn ip_in_allowlist(caller: IpAddr, rules: &[String]) -> bool {
+    let caller = caller.to_canonical();
+    rules.iter().any(|rule| {
+        let trimmed = rule.trim();
+        if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+            let (Ok(net_ip), Ok(prefix)) = (ip_part.parse::<IpAddr>(), prefix_part.parse::<u8>()) else {
+                return false;
+            };
+            let net_ip = net_ip.to_canonical();
+            match (caller, net_ip) {
+                (IpAddr::V4(c), IpAddr::V4(n)) if prefix <= 32 => {
+                    if prefix == 0 {
+                        true
+                    } else {
+                        let mask = !0_u32 << (32 - prefix);
+                        (u32::from(c) & mask) == (u32::from(n) & mask)
+                    }
+                }
+                (IpAddr::V6(c), IpAddr::V6(n)) if prefix <= 128 => {
+                    if prefix == 0 {
+                        true
+                    } else {
+                        let mask = !0_u128 << (128 - prefix);
+                        (u128::from(c) & mask) == (u128::from(n) & mask)
+                    }
+                }
+                _ => false,
+            }
+        } else {
+            trimmed
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical() == caller)
+        }
+    })
+}
+
+async fn agent_node(
+    state: &AppState,
+    auth: &AuthContext,
+    caller_ip: IpAddr,
+) -> Result<NodeRecord, ApiError> {
     let id = auth
         .edge
         .ok_or_else(|| ApiError::Forbidden("node-specific credential required".into()))?;
-    state
+    let node = state
         .db
         .list_nodes()
         .await?
         .into_iter()
         .find(|n| !n.is_local && n.id == id)
-        .ok_or_else(|| ApiError::Forbidden("unknown node".into()))
+        .ok_or_else(|| ApiError::Forbidden("unknown node".into()))?;
+    if !node.allowed_ips.is_empty() && !ip_in_allowlist(caller_ip, &node.allowed_ips) {
+        let details = serde_json::json!({ "node_name": node.name }).to_string();
+        let _ = state
+            .db
+            .insert_audit_log(
+                Some(auth.admin.id),
+                Some(&auth.admin.username),
+                "agent.ip_rejected",
+                "node",
+                Some(&node.id.to_string()),
+                &caller_ip.to_string(),
+                &details,
+            )
+            .await;
+        return Err(ApiError::Forbidden(
+            "agent source IP is not in node allowlist".into(),
+        ));
+    }
+    Ok(node)
 }
 
 pub async fn node_assignments(
@@ -1177,10 +1253,13 @@ pub async fn set_edge_inbounds(
 
 pub async fn agent_heartbeat(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     auth: AuthContext,
     Json(req): Json<AgentHeartbeatRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let node = agent_node(&state, &auth).await?;
+    let caller_ip = super::auth::client_ip_addr(&headers, peer);
+    let node = agent_node(&state, &auth, caller_ip).await?;
     if req.node_name != node.name {
         return Err(ApiError::Forbidden("wrong node".into()));
     }
@@ -1216,10 +1295,13 @@ pub async fn agent_heartbeat(
 
 pub async fn agent_traffic_report(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     auth: AuthContext,
     Json(req): Json<AgentTrafficReportRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let node = agent_node(&state, &auth).await?;
+    let caller_ip = super::auth::client_ip_addr(&headers, peer);
+    let node = agent_node(&state, &auth, caller_ip).await?;
     if req.node_name != node.name {
         return Err(ApiError::Forbidden("wrong node".into()));
     }
@@ -1230,17 +1312,28 @@ pub async fn agent_traffic_report(
         .db
         .pin_ledger(node.id, req.snapshot.runtime_id)
         .await?;
-    let disabled = {
+    let (disabled, newly_limited) = {
         let _lock = state.config_lock.lock().await;
-        let disabled = state
+        let result = state
             .db
-            .apply_snapshot(Some(&req.node_name), &req.snapshot)
+            .apply_snapshot_detailed(Some(&req.node_name), &req.snapshot)
             .await?;
         if let Err(err) = crate::sync::drain_revocations(&state).await {
             tracing::warn!(%err, "local revocation queued after remote accounting");
         }
-        disabled
+        result
     };
+    for username in newly_limited {
+        crate::accounting::publish_alert_with_cooldown(
+            &state.events,
+            &format!("user_limited:{username}"),
+            StdDuration::from_secs(1800),
+            AlertSeverity::Warning,
+            "User Quota Exhausted",
+            format!("User '{username}' reached traffic limit and was marked limited"),
+        );
+    }
+    crate::accounting::check_node_quota_alerts(&state.db, &state.events).await;
     if !disabled.is_empty() {
         crate::sync::auto_sync_zurvan(&state, None, "Remote inbound quota").await?;
     }
@@ -1761,10 +1854,13 @@ pub struct LedgerQuery {
 
 pub async fn agent_sync(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     auth: AuthContext,
     Query(query): Query<LedgerQuery>,
 ) -> Result<Json<AgentSyncResponse>, ApiError> {
-    let node = agent_node(&state, &auth).await?;
+    let caller_ip = super::auth::client_ip_addr(&headers, peer);
+    let node = agent_node(&state, &auth, caller_ip).await?;
     let _lock = state.config_lock.lock().await;
     state.db.pin_ledger(node.id, query.ledger).await?;
     let (mut doc, lease) = crate::sync::policy(&state, node.id, query.ledger).await?;

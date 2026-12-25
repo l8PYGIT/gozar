@@ -752,6 +752,7 @@ export interface NodeRecord {
   memory_used_bytes?: number;
   traffic_up_bytes?: number;
   traffic_down_bytes?: number;
+  allowed_ips?: string[];
   last_seen_at: string | null;
   created_at: string;
 }
@@ -928,7 +929,10 @@ export const opsApi = {
     country_code?: string | null;
     lat?: number | null;
     lon?: number | null;
+    allowed_ips?: string[];
   }) => apiFetch<NodeRecord>("/nodes", { method: "POST", body: JSON.stringify(req) }),
+  rotateNodeAgentKey: (id: string) =>
+    apiFetch<CreateApiKeyResponse>(`/nodes/${id}/agent-key/rotate`, { method: "POST" }),
   deleteNode: (id: string) => apiFetch<void>(`/nodes/${id}`, { method: "DELETE" }),
   probeNode: (id: string) => apiFetch<NodeProbeResult>(`/nodes/${id}/probe`, { method: "POST" }),
   probeAllNodes: () => apiFetch<NodeProbeResult[]>("/nodes/probe", { method: "POST" }),

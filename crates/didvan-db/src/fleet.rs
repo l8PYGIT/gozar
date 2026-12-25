@@ -306,6 +306,7 @@ mod tests {
                 country_code: None,
                 lat: None,
                 lon: None,
+                allowed_ips: vec![],
             })
             .await?
             .id;

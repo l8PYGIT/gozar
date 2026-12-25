@@ -941,6 +941,8 @@ pub struct NodeRecord {
     pub traffic_up_bytes: u64,
     #[serde(default)]
     pub traffic_down_bytes: u64,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -955,6 +957,8 @@ pub struct CreateNodeRequest {
     pub country_code: Option<String>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
