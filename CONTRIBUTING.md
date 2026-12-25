@@ -10,12 +10,12 @@ Thank you for contributing to **Gozar** (`گذر`). Every bug report, documentat
 
 - **Rust `1.90+`** (Edition 2024; see `rust-toolchain.toml`)
 - **Node.js `22+`** and **`pnpm` `10+`** (build-time only for the embedded web UI)
-- **[thehole Core](https://github.com/l8PYGIT/thehole)** (`zurvan` binary on `PATH` or configured via `DIDVAN_ZURVAN_BIN`)
+- **[thehole Core](https://github.com/theholecore/thehole)** (`zurvan` binary on `PATH` or configured via `DIDVAN_ZURVAN_BIN`)
 
 ### Running Locally
 
 ```bash
-git clone https://github.com/l8PYGIT/gozar.git
+git clone https://github.com/theholecore/gozar.git
 cd gozar
 
 pnpm --dir web install --frozen-lockfile
@@ -88,7 +88,7 @@ Open a GitHub issue using the bug report template and include:
 
 ## Security Disclosures
 
-Do **not** open public GitHub issues for security vulnerabilities. Report privately via [GitHub Security Advisories](https://github.com/l8PYGIT/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
+Do **not** open public GitHub issues for security vulnerabilities. Report privately via [GitHub Security Advisories](https://github.com/theholecore/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
 
 ---
 

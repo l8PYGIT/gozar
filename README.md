@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/l8PYGIT/gozar">
+  <a href="https://github.com/theholecore/gozar">
     <img src=".github/assets/banner.png" alt="Gozar — Rust Proxy Control Plane" width="100%">
   </a>
 </p>
@@ -7,27 +7,27 @@
 <h1 align="center">گذر · Gozar</h1>
 
 <p align="center">
-  <strong>Memory-Safe Rust Proxy Control Plane &amp; Multi-Node Fleet Manager for <a href="https://github.com/l8PYGIT/thehole">thehole</a></strong>
+  <strong>Memory-Safe Rust Proxy Control Plane &amp; Multi-Node Fleet Manager for <a href="https://github.com/theholecore/thehole">thehole</a></strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0">
-    <img src="https://img.shields.io/github/v/release/l8PYGIT/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
+  <a href="https://github.com/theholecore/gozar/releases/tag/v0.3.0">
+    <img src="https://img.shields.io/github/v/release/theholecore/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
   </a>
-  <a href="https://github.com/l8PYGIT/gozar/actions/workflows/rustops.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/l8PYGIT/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
+  <a href="https://github.com/theholecore/gozar/actions/workflows/rustops.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
+    <img src="https://img.shields.io/github/license/theholecore/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
   </a>
   <a href="https://www.rust-lang.org">
     <img src="https://img.shields.io/badge/rust-edition%202024-F08700?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024">
   </a>
-  <a href="https://github.com/l8PYGIT/thehole">
+  <a href="https://github.com/theholecore/thehole">
     <img src="https://img.shields.io/badge/core-thehole%20v0.2.0-007BB5?style=flat-square" alt="Paired Core">
   </a>
-  <a href="https://github.com/l8PYGIT/gozar/stargazers">
-    <img src="https://img.shields.io/github/stars/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="GitHub Stars">
+  <a href="https://github.com/theholecore/gozar/stargazers">
+    <img src="https://img.shields.io/github/stars/theholecore/gozar?style=flat-square&color=6E6E6E" alt="GitHub Stars">
   </a>
 </p>
 
@@ -58,7 +58,7 @@
 
 ## Overview
 
-**Gozar** (`گذر`) is a self-hosted, memory-safe control plane built in **Rust** (`axum`, `tokio`, `sqlx` SQLite WAL) with an embedded **React 19 + TypeScript + Vite** web interface. It manages users, traffic quotas, multi-node edge fleets, unified routing/outbounds, hosts, subscriptions, and Cloudflare Worker WSS relays on top of the paired [**thehole**](https://github.com/l8PYGIT/thehole) proxy core.
+**Gozar** (`گذر`) is a self-hosted, memory-safe control plane built in **Rust** (`axum`, `tokio`, `sqlx` SQLite WAL) with an embedded **React 19 + TypeScript + Vite** web interface. It manages users, traffic quotas, multi-node edge fleets, unified routing/outbounds, hosts, subscriptions, and Cloudflare Worker WSS relays on top of the paired [**thehole**](https://github.com/theholecore/thehole) proxy core.
 
 > **Design Boundary:** Gozar strictly focuses on access control, fleet orchestration, routing, and accounting. Sales, billing, balances, payment processing, and shop bots belong in an external service consuming the scoped Provisioning API.
 
@@ -119,7 +119,7 @@ flowchart LR
 
 ### 1. Download Release Archive (Linux x86_64)
 
-Download `gozar-v0.3.0-linux-x86_64.tar.gz` and `SHA256SUMS` from [**Releases**](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) (requires glibc 2.39+):
+Download `gozar-v0.3.0-linux-x86_64.tar.gz` and `SHA256SUMS` from [**Releases**](https://github.com/theholecore/gozar/releases/tag/v0.3.0) (requires glibc 2.39+):
 
 ```bash
 sha256sum --strict -c SHA256SUMS
@@ -145,8 +145,8 @@ See [RUSTOPS.md](RUSTOPS.md) for the complete container stack, persistent volume
 
 | Gozar Release | Branch | Compatible `thehole` Core | Notes |
 | :--- | :--- | :--- | :--- |
-| [`v0.3.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | Includes optional Cloudflare Worker WSS branch changes; build `thehole` from its matching `codex/worker-ingress` branch if enabling Worker ingress. |
-| [`v0.2.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | Baseline paired release with REALITY worker and managed SQLite ledger. |
+| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | Includes optional Cloudflare Worker WSS branch changes; build `thehole` from its matching `codex/worker-ingress` branch if enabling Worker ingress. |
+| [`v0.2.0`](https://github.com/theholecore/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | Baseline paired release with REALITY worker and managed SQLite ledger. |
 
 > **Qualification Scope:** Managed edge leases currently support VLESS. The isolated reference test qualifies VLESS over raw TCP with REALITY and Xray `26.12.22`. Check [RELEASE.md](RELEASE.md) for full details.
 
@@ -192,7 +192,7 @@ See [tests/lifecycle.py](tests/lifecycle.py) for `GOZAR_SOAK_SECONDS`, `GOZAR_SO
 
 ## Security &amp; Contributing
 
-- **Security Vulnerabilities:** Do not open public issues. Report privately via [GitHub Security Advisories](https://github.com/l8PYGIT/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
+- **Security Vulnerabilities:** Do not open public issues. Report privately via [GitHub Security Advisories](https://github.com/theholecore/gozar/security/advisories/new). See [SECURITY.md](SECURITY.md).
 - **Contributing:** Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before opening a pull request.
 
 ---
@@ -201,4 +201,4 @@ See [tests/lifecycle.py](tests/lifecycle.py) for `GOZAR_SOAK_SECONDS`, `GOZAR_SO
 
 Licensed under the **GNU Affero General Public License v3.0** ([LICENSE](LICENSE)).
 
-Gozar is a public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) maintained for [thehole](https://github.com/l8PYGIT/thehole), modified under AGPL-3.0.
+Gozar is a public fork of [Didvan](https://github.com/Zurvan-Core/Didvan) maintained for [thehole](https://github.com/theholecore/thehole), modified under AGPL-3.0.

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-SOURCE = "https://github.com/l8PYGIT/gozar.git"
+SOURCE = "https://github.com/theholecore/gozar.git"
 BRANCH = "codex/rustops-edge"
 PATH = "/projects/gozaredge"
 KEYS = {"DIDVAN_CONTROLLER_URL", "DIDVAN_NODE_NAME", "DIDVAN_API_KEY", "DIDVAN_ZURVAN_TOKEN"}

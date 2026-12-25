@@ -4,8 +4,8 @@ Use the matching `codex/worker-ingress` branches on Linux amd64. Keep one replic
 
 ## Publish the images
 
-1. Push the matching thehole branch first and wait for **RustOps image** to publish `ghcr.io/l8pygit/thehole:rustops`. The workflow also publishes the commit SHA.
-2. For private images, grant the Gozar repository Actions read access to the thehole package. Gozar copies its CLI for validation and key generation. Then push the Gozar branch and wait for `ghcr.io/l8pygit/gozar:rustops`. Rebuild Gozar after incompatible core changes.
+1. Push the matching thehole branch first and wait for **RustOps image** to publish `ghcr.io/theholecore/thehole:rustops`. The workflow also publishes the commit SHA.
+2. For private images, grant the Gozar repository Actions read access to the thehole package. Gozar copies its CLI for validation and key generation. Then push the Gozar branch and wait for `ghcr.io/theholecore/gozar:rustops`. Rebuild Gozar after incompatible core changes.
 3. In RustOps **Credentials & Registries**, configure GHCR read access for private images or reuse a GitHub credential with `read:packages`. Select the credential for both projects. Never place registry credentials in application variables.
 
 ## Configure the stack
@@ -18,7 +18,7 @@ Use the matching `codex/worker-ingress` branches on Linux amd64. Keep one replic
 
 The panel publishes 127.0.0.1:8443. Its /health returns 503 until the ledger and an active confirmed lease agree. Back up the SQLite volume, the core ledger volume and secrets together. Restore a matching pair with both services stopped. Image rollback does not roll back data. Existing host installations require an explicit offline data migration before first startup.
 
-See the [core guide](https://github.com/l8PYGIT/thehole/blob/codex/worker-ingress/RUSTOPS.md) for data ingress. The optional Worker is deployed separately.
+See the [core guide](https://github.com/theholecore/thehole/blob/codex/worker-ingress/RUSTOPS.md) for data ingress. The optional Worker is deployed separately.
 
 ## Local verification
 

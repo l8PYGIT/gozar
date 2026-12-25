@@ -1,7 +1,7 @@
 <div dir="rtl">
 
 <p align="center">
-  <a href="https://github.com/l8PYGIT/gozar">
+  <a href="https://github.com/theholecore/gozar">
     <img src=".github/assets/banner.png" alt="Gozar — کنترل‌پلین پراکسی با Rust" width="100%">
   </a>
 </p>
@@ -9,27 +9,27 @@
 <h1 align="center">گذر · Gozar</h1>
 
 <p align="center">
-  <strong>کنترل‌پلین امن و مدیریت ناوگان چندنودی مبتنی بر Rust برای هسته <a href="https://github.com/l8PYGIT/thehole">thehole</a></strong>
+  <strong>کنترل‌پلین امن و مدیریت ناوگان چندنودی مبتنی بر Rust برای هسته <a href="https://github.com/theholecore/thehole">thehole</a></strong>
 </p>
 
 <p align="center" dir="ltr">
-  <a href="https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0">
-    <img src="https://img.shields.io/github/v/release/l8PYGIT/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
+  <a href="https://github.com/theholecore/gozar/releases/tag/v0.3.0">
+    <img src="https://img.shields.io/github/v/release/theholecore/gozar?style=flat-square&color=007BB5&label=release" alt="Latest Release">
   </a>
-  <a href="https://github.com/l8PYGIT/gozar/actions/workflows/rustops.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/l8PYGIT/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
+  <a href="https://github.com/theholecore/gozar/actions/workflows/rustops.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/gozar/rustops.yml?branch=codex%2Fworker-ingress&style=flat-square&label=ci" alt="RustOps CI">
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
+    <img src="https://img.shields.io/github/license/theholecore/gozar?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
   </a>
   <a href="https://www.rust-lang.org">
     <img src="https://img.shields.io/badge/rust-edition%202024-F08700?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024">
   </a>
-  <a href="https://github.com/l8PYGIT/thehole">
+  <a href="https://github.com/theholecore/thehole">
     <img src="https://img.shields.io/badge/core-thehole%20v0.2.0-007BB5?style=flat-square" alt="Paired Core">
   </a>
-  <a href="https://github.com/l8PYGIT/gozar/stargazers">
-    <img src="https://img.shields.io/github/stars/l8PYGIT/gozar?style=flat-square&color=6E6E6E" alt="GitHub Stars">
+  <a href="https://github.com/theholecore/gozar/stargazers">
+    <img src="https://img.shields.io/github/stars/theholecore/gozar?style=flat-square&color=6E6E6E" alt="GitHub Stars">
   </a>
 </p>
 
@@ -60,7 +60,7 @@
 
 ## معرفی
 
-**گذر (`Gozar`)** یک کنترل‌پلین خودمیزبان و memory-safe به زبان **Rust** (`axum`، `tokio`، `sqlx` با SQLite WAL) همراه با رابط وب داخلی **React 19 + TypeScript + Vite** است. این پنل برای مدیریت کاربران، سهمیه ترافیک، ناوگان چندنودی، روتینگ و اوت‌باندهای یکپارچه، هاست‌ها، سابسکریپشن‌ها و رله اختیاری Cloudflare Worker روی هسته [**thehole**](https://github.com/l8PYGIT/thehole) طراحی شده است.
+**گذر (`Gozar`)** یک کنترل‌پلین خودمیزبان و memory-safe به زبان **Rust** (`axum`، `tokio`، `sqlx` با SQLite WAL) همراه با رابط وب داخلی **React 19 + TypeScript + Vite** است. این پنل برای مدیریت کاربران، سهمیه ترافیک، ناوگان چندنودی، روتینگ و اوت‌باندهای یکپارچه، هاست‌ها، سابسکریپشن‌ها و رله اختیاری Cloudflare Worker روی هسته [**thehole**](https://github.com/theholecore/thehole) طراحی شده است.
 
 > **مرز معماری:** گذر فقط روی کنترل دسترسی، مدیریت ناوگان، روتینگ و حسابداری تمرکز دارد. فروش، پرداخت، کیف‌پول و ربات فروشگاه باید در سرویس مستقل و از طریق Provisioning API متصل شوند.
 
@@ -121,7 +121,7 @@ flowchart LR
 
 ### ۱. نصب از آرشیو ریلیز (Linux x86_64)
 
-فایل‌های `gozar-v0.3.0-linux-x86_64.tar.gz` و `SHA256SUMS` را از [صفحه Releases](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) دریافت کنید (نیازمند glibc 2.39+):
+فایل‌های `gozar-v0.3.0-linux-x86_64.tar.gz` و `SHA256SUMS` را از [صفحه Releases](https://github.com/theholecore/gozar/releases/tag/v0.3.0) دریافت کنید (نیازمند glibc 2.39+):
 
 <div dir="ltr">
 
@@ -154,8 +154,8 @@ docker compose up -d
 
 | نسخه Gozar | شاخه | هسته سازگار `thehole` | توضیحات |
 | :--- | :--- | :--- | :--- |
-| [`v0.3.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | شامل تغییرات شاخه Cloudflare Worker WSS؛ در صورت استفاده از ورکر، `thehole` را از شاخه هم‌نام بسازید. |
-| [`v0.2.0`](https://github.com/l8PYGIT/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) | نسخه پایه جفت‌شده با ورکر REALITY و دفتر کل SQLite. |
+| [`v0.3.0`](https://github.com/theholecore/gozar/releases/tag/v0.3.0) | `codex/worker-ingress` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | شامل تغییرات شاخه Cloudflare Worker WSS؛ در صورت استفاده از ورکر، `thehole` را از شاخه هم‌نام بسازید. |
+| [`v0.2.0`](https://github.com/theholecore/gozar/releases/tag/v0.2.0) | `master` | [`v0.2.0`](https://github.com/theholecore/thehole/releases/tag/v0.2.0) | نسخه پایه جفت‌شده با ورکر REALITY و دفتر کل SQLite. |
 
 ---
 
@@ -192,7 +192,7 @@ bash packaging/package-release.sh
 
 ## امنیت و مشارکت
 
-- **گزارش آسیب‌پذیری امنیتی:** issue عمومی باز نکنید؛ از طریق [GitHub Security Advisories](https://github.com/l8PYGIT/gozar/security/advisories/new) محرمانه گزارش دهید ([SECURITY.md](SECURITY.md)).
+- **گزارش آسیب‌پذیری امنیتی:** issue عمومی باز نکنید؛ از طریق [GitHub Security Advisories](https://github.com/theholecore/gozar/security/advisories/new) محرمانه گزارش دهید ([SECURITY.md](SECURITY.md)).
 - **مشارکت:** پیش از ارسال PR، فایل‌های [CONTRIBUTING.md](CONTRIBUTING.md) و [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) را مطالعه کنید.
 
 ---
@@ -201,6 +201,6 @@ bash packaging/package-release.sh
 
 منتشرشده تحت لایسنس **GNU Affero General Public License v3.0** ([LICENSE](LICENSE)).
 
-گذر یک فورک عمومی از [Didvan](https://github.com/Zurvan-Core/Didvan) برای هسته [thehole](https://github.com/l8PYGIT/thehole) است و تحت AGPL-3.0 توسعه داده می‌شود.
+گذر یک فورک عمومی از [Didvan](https://github.com/Zurvan-Core/Didvan) برای هسته [thehole](https://github.com/theholecore/thehole) است و تحت AGPL-3.0 توسعه داده می‌شود.
 
 </div>

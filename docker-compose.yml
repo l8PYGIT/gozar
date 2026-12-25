@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ghcr.io/l8pygit/gozar:rustops
+    image: ghcr.io/theholecore/gozar:rustops
     pull_policy: always
     restart: unless-stopped
     ports:

@@ -6,7 +6,7 @@
 - Added host Mux and TLS Fragment overrides (`xray`, `singbox`, VLESS URIs), drag-and-drop host priority reorder, multi-format subscription preview debugger, and bilingual FA/EN RTL mobile portal polish with 8 client deep links.
 - Added frontend code-splitting, 5 new API integration tests, and verified live desktop/mobile browser fixes.
 
-This build targets Linux x86_64 with glibc 2.39 or newer. Use [Gozar](https://github.com/l8PYGIT/gozar/releases/tag/v0.3.0), its agent and the compatible [thehole](https://github.com/l8PYGIT/thehole/releases/tag/v0.2.0) core. Download each archive and SHA256SUMS to a separate directory. Verify the archive before extraction. Checksums detect corruption and are unsigned.
+This build targets Linux x86_64 with glibc 2.39 or newer. Use [Gozar](https://github.com/theholecore/gozar/releases/tag/v0.3.0), its agent and the compatible [thehole](https://github.com/theholecore/thehole/releases/tag/v0.2.0) core. Download each archive and SHA256SUMS to a separate directory. Verify the archive before extraction. Checksums detect corruption and are unsigned.
 
 ```bash
 sha256sum --strict -c SHA256SUMS

@@ -1,4 +1,4 @@
-FROM ghcr.io/l8pygit/thehole:72b336c686c64665ab2d5b9ffb072069af848a83 AS core
+FROM ghcr.io/theholecore/thehole:79f24206b9eab7f3aa9ed5c8f18727c221c451b6 AS core
 FROM node:24-bookworm-slim AS frontend
 WORKDIR /app/web
 RUN npm install -g pnpm@10.34.10

@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability (Private)
-    url: https://github.com/l8PYGIT/gozar/security/advisories/new
+    url: https://github.com/theholecore/gozar/security/advisories/new
     about: Report security vulnerabilities privately via GitHub Security Advisories.
   - name: Engineering Roadmap
-    url: https://github.com/l8PYGIT/gozar/blob/codex/worker-ingress/docs/roadmap/README.md
+    url: https://github.com/theholecore/gozar/blob/codex/worker-ingress/docs/roadmap/README.md
     about: Check planned Waves 0-3 and explicit non-goals before proposing features.

@@ -125,7 +125,7 @@ cmd_reset_pass() {
 }
 
 cmd_update() {
-  printf 'Use the paired release archives from https://github.com/l8PYGIT/gozar/releases and https://github.com/l8PYGIT/thehole/releases\n'
+  printf 'Use the paired release archives from https://github.com/theholecore/gozar/releases and https://github.com/theholecore/thehole/releases\n'
   return 1
 }
 

@@ -372,7 +372,7 @@ export function AppShell({
               <div className="min-w-0">
                 <div className="text-lg font-semibold tracking-tight leading-none truncate">
                   <a
-                    href="https://github.com/l8PYGIT/gozar"
+                    href="https://github.com/theholecore/gozar"
                     target="_blank"
                     rel="noreferrer"
                     title="Source Code"

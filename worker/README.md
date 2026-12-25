@@ -1,6 +1,6 @@
 # Cloudflare Worker ingress
 
-This feature requires matching builds from the `codex/worker-ingress` branches of [Gozar](https://github.com/l8PYGIT/gozar/tree/codex/worker-ingress) and [thehole](https://github.com/l8PYGIT/thehole/tree/codex/worker-ingress). The v0.2.0 release archives predate this feature.
+This feature requires matching builds from the `codex/worker-ingress` branches of [Gozar](https://github.com/theholecore/gozar/tree/codex/worker-ingress) and [thehole](https://github.com/theholecore/thehole/tree/codex/worker-ingress). The v0.2.0 release archives predate this feature.
 
 A client uses VLESS over WebSocket with TLS on port 443. The Worker accepts the upgrade and relays the connection to one fixed HTTPS origin. The origin authenticates the Worker before completing the WebSocket handshake. The core verifies the subscriber UUID, applies its existing access and traffic policy and opens the destination connection. The Worker carries traffic. It requires the origin for egress, access control and accounting.
 
