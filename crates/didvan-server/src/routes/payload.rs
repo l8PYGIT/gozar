@@ -6,7 +6,9 @@ pub(super) fn supports(ib: &InboundRecord, format: &str) -> bool {
     let split = crate::share_uri::is_split(&ib.transport_json);
     let proto = crate::config_gen::normalize_zurvan_protocol(&ib.protocol);
     match format {
-        "xray" => split && proto == "vless",
+        "xray" => {
+            (split || crate::share_uri::has_xray_overrides(&ib.transport_json)) && proto == "vless"
+        }
         "clash" | "singbox" => {
             if split {
                 return false;

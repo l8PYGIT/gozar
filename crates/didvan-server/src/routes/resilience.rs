@@ -101,7 +101,7 @@ fn pair_for(catalog: &Catalog, rows: &[InboundRecord], format: &str) -> Option<[
 pub(super) fn coverage(catalog: &Catalog, rows: &[InboundRecord]) -> Value {
     Value::Array(FORMATS.iter().map(|fmt|{
         let excluded:Vec<_>=rows.iter().filter(|i|!payload::supports(i,fmt)).map(|i|{
-            let reason=if *fmt=="xray" {"requires VLESS Split-IP"} else if crate::share_uri::is_split(&i.transport_json) {"Split-IP"} else {"protocol or transport"};
+            let reason=if *fmt=="xray" {"requires VLESS Split-IP, Mux, or Fragment"} else if crate::share_uri::is_split(&i.transport_json) {"Split-IP"} else {"protocol or transport"};
             format!("{} · {reason}",i.remark)
         }).collect();
         json!({"format":fmt,"count":rows.len()-excluded.len(),"excluded":excluded,"pair":pair_for(catalog,rows,fmt)})

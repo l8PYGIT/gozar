@@ -200,6 +200,43 @@ pub(crate) fn normalized_uri_network(tr: &Value) -> &'static str {
     }
 }
 
+fn append_xhttp_extra(params: &mut Vec<String>, tr: &Value) {
+    let mut extra_obj = tr
+        .get("extra")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(xmux) = tr.get("xmux").filter(|v| v.is_object()) {
+        extra_obj
+            .entry("xmux".to_owned())
+            .or_insert_with(|| xmux.clone());
+    } else if tr
+        .get("mux")
+        .and_then(|m| m.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let conc = tr
+            .get("mux")
+            .and_then(|m| m.get("concurrency"))
+            .and_then(Value::as_u64)
+            .unwrap_or(8);
+        extra_obj
+            .entry("xmux".to_owned())
+            .or_insert_with(|| serde_json::json!({ "maxConcurrency": conc.to_string() }));
+    }
+    if let Some(frag) = tr.get("fragment").filter(|v| v.is_object()) {
+        extra_obj
+            .entry("fragment".to_owned())
+            .or_insert_with(|| frag.clone());
+    }
+    if !extra_obj.is_empty()
+        && let Ok(extra_str) = serde_json::to_string(&Value::Object(extra_obj))
+    {
+        params.push(format!("extra={}", url_encode(&extra_str)));
+    }
+}
+
 fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
     match net {
         "tcp-http" => {
@@ -243,21 +280,7 @@ fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
             if let Some(m) = json_str(tr, "mode") {
                 params.push(format!("mode={}", url_encode(m)));
             }
-            let mut extra_obj = tr
-                .get("extra")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            if let Some(xmux) = tr.get("xmux").filter(|v| v.is_object()) {
-                extra_obj
-                    .entry("xmux".to_owned())
-                    .or_insert_with(|| xmux.clone());
-            }
-            if !extra_obj.is_empty()
-                && let Ok(extra_str) = serde_json::to_string(&Value::Object(extra_obj))
-            {
-                params.push(format!("extra={}", url_encode(&extra_str)));
-            }
+            append_xhttp_extra(params, tr);
         }
         "grpc" => {
             params.push("type=grpc".to_owned());
@@ -363,6 +386,88 @@ pub(crate) fn is_split(raw: &str) -> bool {
         .is_ok_and(|tr| tr["type"] == "xhttp" && tr["download_settings"].is_object())
 }
 
+pub(crate) fn has_xray_overrides(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw).is_ok_and(|tr| {
+        tr.get("mux")
+            .and_then(|m| m.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || tr.get("fragment").is_some_and(Value::is_object)
+    })
+}
+
+fn standard_xray_stream(host: &str, tls: &Value, tr: &Value) -> Value {
+    use serde_json::json;
+    let security = detect_security(tls);
+    let net = normalized_uri_network(tr);
+    let sni = first_sni(tls, host);
+    let fp = json_str(tls, "fingerprint").unwrap_or("chrome");
+    let xray_net = match net {
+        "tcp-http" => "tcp",
+        other => other,
+    };
+    let mut stream = json!({
+        "network": xray_net,
+        "security": security,
+    });
+    if security == "reality" {
+        stream["realitySettings"] = json!({
+            "serverName": sni,
+            "fingerprint": fp,
+            "publicKey": reality_public_key(tls),
+            "shortId": parse_csv_or_array(tls, "short_ids", "short_id")
+                .first()
+                .cloned()
+                .unwrap_or_default(),
+        });
+    } else if security == "tls" {
+        let mut tls_obj = json!({
+            "serverName": sni,
+            "fingerprint": fp,
+        });
+        let alpn = parse_csv_or_array(tls, "alpn", "alpn");
+        if !alpn.is_empty() {
+            tls_obj["alpn"] = json!(alpn);
+        }
+        if should_allow_insecure(tls) {
+            tls_obj["allowInsecure"] = json!(true);
+        }
+        stream["tlsSettings"] = tls_obj;
+    }
+    match net {
+        "ws" => {
+            let mut ws = json!({ "path": json_str(tr, "path").unwrap_or("/") });
+            if let Some(h) = json_str(tr, "host") {
+                ws["headers"] = json!({ "Host": h });
+            }
+            stream["wsSettings"] = ws;
+        }
+        "grpc" => {
+            stream["grpcSettings"] = json!({
+                "serviceName": json_str(tr, "service_name").unwrap_or("grpc"),
+            });
+        }
+        "httpupgrade" => {
+            stream["httpupgradeSettings"] = json!({
+                "path": json_str(tr, "path").unwrap_or("/"),
+                "host": json_str(tr, "host").unwrap_or(&sni),
+            });
+        }
+        "xhttp" => {
+            let mut xh = json!({
+                "path": json_str(tr, "path").unwrap_or("/"),
+                "host": json_str(tr, "host").unwrap_or(&sni),
+            });
+            if let Some(m) = json_str(tr, "mode") {
+                xh["mode"] = json!(m);
+            }
+            stream["xhttpSettings"] = xh;
+        }
+        _ => {}
+    }
+    stream
+}
+
 fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
     use serde_json::json;
     let security = detect_security(tls);
@@ -400,14 +505,73 @@ fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
     stream
 }
 
-fn split_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile) -> Value {
-    let tls = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
-    let tr = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
+fn xray_vless_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile) -> Value {
+    use serde_json::json;
+    let settings = serde_json::from_str::<Value>(&ib.settings_json).unwrap_or(Value::Null);
+    let tls = serde_json::from_str::<Value>(&ib.tls_json).unwrap_or(Value::Null);
+    let tr = serde_json::from_str::<Value>(&ib.transport_json).unwrap_or(Value::Null);
     let label = if ib.remark.trim().is_empty() { &ib.tag } else { &ib.remark };
-    serde_json::json!({"remarks":label,
-        "inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks","settings":{"auth":"noauth"}}],
-        "outbounds":[{"tag":"proxy","protocol":"vless","settings":{"address":host,"port":ib.port,"id":sub.id,"encryption":"none"},
-        "streamSettings":split_stream(host,ib.port,&tls,&tr)}]})
+    let mut stream = if is_split(&ib.transport_json) {
+        split_stream(host, ib.port, &tls, &tr)
+    } else {
+        standard_xray_stream(host, &tls, &tr)
+    };
+    let encryption = json_str(&settings, "encryption").unwrap_or("none");
+    let mut vless_settings = json!({
+        "address": host,
+        "port": ib.port,
+        "id": sub.id,
+        "encryption": encryption,
+    });
+    if let Some(flow) = json_str(&settings, "flow").filter(|f| *f != "none") {
+        vless_settings["flow"] = json!(flow);
+    }
+    let mut outbounds = Vec::new();
+    let fragment_opt = tr.get("fragment").filter(|v| v.is_object()).cloned();
+    if fragment_opt.is_some() {
+        stream["sockopt"] = json!({ "dialerProxy": "fragment" });
+    }
+    let mut proxy_outbound = json!({
+        "tag": "proxy",
+        "protocol": "vless",
+        "settings": vless_settings,
+        "streamSettings": stream,
+    });
+    if tr
+        .get("mux")
+        .and_then(|m| m.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let conc = tr
+            .get("mux")
+            .and_then(|m| m.get("concurrency"))
+            .and_then(Value::as_u64)
+            .unwrap_or(8);
+        proxy_outbound["mux"] = json!({
+            "enabled": true,
+            "concurrency": conc,
+        });
+    }
+    outbounds.push(proxy_outbound);
+    if let Some(frag) = fragment_opt {
+        outbounds.push(json!({
+            "tag": "fragment",
+            "protocol": "freedom",
+            "settings": {
+                "fragment": {
+                    "packets": frag.get("packets").and_then(Value::as_str).unwrap_or("tlshello"),
+                    "length": frag.get("length").and_then(Value::as_str).unwrap_or("100-200"),
+                    "interval": frag.get("interval").and_then(Value::as_str).unwrap_or("10-20"),
+                }
+            }
+        }));
+    }
+    json!({
+        "remarks": label,
+        "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": {"auth": "noauth"}}],
+        "outbounds": outbounds,
+    })
 }
 
 fn build_vless_uri(
@@ -445,9 +609,36 @@ fn build_vless_uri(
         if let Some(size) = x.get("scMaxEachPostBytes") {
             extra["scMaxEachPostBytes"] = size.clone();
         }
+        if tr
+            .get("mux")
+            .and_then(|m| m.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let conc = tr
+                .get("mux")
+                .and_then(|m| m.get("concurrency"))
+                .and_then(Value::as_u64)
+                .unwrap_or(8);
+            extra["xmux"] = serde_json::json!({ "maxConcurrency": conc.to_string() });
+        }
+        if let Some(frag) = tr.get("fragment").filter(|v| v.is_object()) {
+            extra["fragment"] = frag.clone();
+        }
         params.push(format!("extra={}", url_encode(&extra.to_string())));
     } else {
         push_transport_params(&mut params, tr, net);
+        if net != "xhttp"
+            && let Some(frag) = tr.get("fragment").filter(|v| v.is_object())
+        {
+            let length = frag.get("length").and_then(Value::as_str).unwrap_or("100-200");
+            let interval = frag.get("interval").and_then(Value::as_str).unwrap_or("10-20");
+            let packets = frag.get("packets").and_then(Value::as_str).unwrap_or("tlshello");
+            params.push(format!(
+                "fragment={}",
+                url_encode(&format!("{length},{interval},{packets}"))
+            ));
+        }
     }
     format!(
         "vless://{uuid}@{authority}:{port}?{}#{encoded_label}",
@@ -808,8 +999,11 @@ pub fn render_subscription<'a>(
         "xray" => {
             let mut profiles: Vec<_> = active_inbounds
                 .iter()
-                .filter(|ib| is_split(&ib.transport_json))
-                .map(|ib| split_profile(resolve_share_host(ib, panel_host, node_address), ib, sub))
+                .filter(|ib| {
+                    normalize_zurvan_protocol(&ib.protocol) == "vless"
+                        && (is_split(&ib.transport_json) || has_xray_overrides(&ib.transport_json))
+                })
+                .map(|ib| xray_vless_profile(resolve_share_host(ib, panel_host, node_address), ib, sub))
                 .collect();
             let doc = if profiles.len() == 1 {
                 profiles.remove(0)
@@ -1077,7 +1271,43 @@ pub fn render_subscription<'a>(
                                 }),
                             );
                         }
+                        if let Some(frag) = tr.get("fragment").filter(|v| v.is_object()) {
+                            tls_obj.insert("fragment".to_owned(), Value::Bool(true));
+                            tls_obj.insert(
+                                "fragment_fallback_delay".to_owned(),
+                                Value::String("500ms".to_owned()),
+                            );
+                            if frag.get("packets").and_then(Value::as_str) != Some("tlshello") {
+                                tls_obj.insert("record_fragment".to_owned(), Value::Bool(true));
+                            }
+                        }
                         obj.insert("tls".to_owned(), Value::Object(tls_obj));
+                    }
+
+                    let has_vless_flow = proto == "vless"
+                        && json_str(&settings, "flow").is_some_and(|f| f != "none");
+                    if !has_vless_flow
+                        && matches!(proto, "vless" | "vmess" | "trojan" | "shadowsocks")
+                        && tr
+                            .get("mux")
+                            .and_then(|m| m.get("enabled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    {
+                        let conc = tr
+                            .get("mux")
+                            .and_then(|m| m.get("concurrency"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(8);
+                        obj.insert(
+                            "multiplex".to_owned(),
+                            serde_json::json!({
+                                "enabled": true,
+                                "protocol": "h2mux",
+                                "max_connections": 1,
+                                "max_streams": conc,
+                            }),
+                        );
                     }
 
                     if matches!(proto, "vless" | "vmess" | "trojan") && net != "tcp" {
@@ -1413,9 +1643,9 @@ pub(crate) mod tests {
         let sub = sample_sub();
         let mut ib = base_inbound("vless", 18443);
         ib.transport_json = r#"{"type":"xhttp","download_settings":{"server":"192.0.2.2"}}"#.into();
-        assert_eq!(split_profile("192.0.2.1", &ib, &sub)["remarks"], ib.remark);
+        assert_eq!(xray_vless_profile("192.0.2.1", &ib, &sub)["remarks"], ib.remark);
         ib.remark.clear();
-        assert_eq!(split_profile("192.0.2.1", &ib, &sub)["remarks"], ib.tag);
+        assert_eq!(xray_vless_profile("192.0.2.1", &ib, &sub)["remarks"], ib.tag);
     }
 
     #[test]

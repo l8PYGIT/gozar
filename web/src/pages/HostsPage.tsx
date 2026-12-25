@@ -20,8 +20,8 @@ import {
   Sliders,
   X,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useState, type FormEvent } from "react";
+import { AnimatePresence, Reorder, motion, useDragControls } from "motion/react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Drawer } from "vaul";
 import { ConfirmAction } from "@/components/confirm-action";
@@ -54,6 +54,7 @@ import {
   type HostPreviewResponse,
   type Profile,
 } from "@/lib/hosts";
+import { copyToClipboard } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { EASE_OUT, SPRING_RAIL } from "@/lib/motion";
 
@@ -107,6 +108,7 @@ function exclusionReasonLabel(reason: string, fa: boolean): string {
     inbound_disabled: ["اینباند غیرفعال است", "Inbound Disabled"],
     user_not_permitted: ["کاربر مجوز اینباند را ندارد", "User Not Permitted"],
     legacy_node_mismatch: ["محدود به نود دیگری است", "Legacy Node Mismatch"],
+    incompatible_with_format: ["ناسازگار با فرمت انتخاب‌شده", "Incompatible With Format"],
     node_offline_or_unconfirmed: [
       "نود آفلاین، متوقف یا تأییدنشده",
       "Node Offline Or Unconfirmed",
@@ -115,6 +117,55 @@ function exclusionReasonLabel(reason: string, fa: boolean): string {
   const pair = map[reason];
   if (!pair) return reason;
   return fa ? pair[0] : pair[1];
+}
+
+function HostListReorderItem({
+  host,
+  sortable,
+  children,
+  onDragFinished,
+}: {
+  host: Host;
+  sortable: boolean;
+  children: (gripProps: { onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void }) => ReactNode;
+  onDragFinished: () => void;
+}) {
+  const dragControls = useDragControls();
+  return (
+    <Reorder.Item
+      value={host}
+      dragListener={false}
+      dragControls={dragControls}
+      onDragEnd={() => {
+        if (sortable) onDragFinished();
+      }}
+      className="list-none"
+      whileDrag={{ scale: 1.01, zIndex: 20 }}
+    >
+      {children({
+        onPointerDown: (e) => {
+          if (sortable) {
+            e.preventDefault();
+            dragControls.start(e);
+          }
+        },
+      })}
+    </Reorder.Item>
+  );
+}
+
+function isValidRangeExpr(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 32) return false;
+  if (trimmed.includes("-")) {
+    const parts = trimmed.split("-");
+    if (parts.length !== 2) return false;
+    const lo = Number(parts[0]);
+    const hi = Number(parts[1]);
+    return Number.isInteger(lo) && Number.isInteger(hi) && lo > 0 && lo <= hi;
+  }
+  const n = Number(trimmed);
+  return Number.isInteger(n) && n > 0;
 }
 
 function HostEditorDialog({
@@ -153,6 +204,31 @@ function HostEditorDialog({
   const [sni, setSni] = useState(p.sni.join(", "));
   const [headers, setHeaders] = useState(p.http_hosts.join(", "));
   const [extraError, setExtraError] = useState<string | null>(null);
+  const [fragError, setFragError] = useState<string | null>(null);
+
+  const validateFragmentFields = (pk: string, ln: string, iv: string) => {
+    const pkt = pk.trim();
+    const lnt = ln.trim();
+    const ivt = iv.trim();
+    if (!pkt && !lnt && !ivt) {
+      setFragError(null);
+      return true;
+    }
+    if (pkt && pkt !== "tlshello" && !isValidRangeExpr(pkt)) {
+      setFragError(fa ? "مقدار Packets نامعتبر است" : "Invalid Fragment Packets value");
+      return false;
+    }
+    if (lnt && !isValidRangeExpr(lnt)) {
+      setFragError(fa ? "بازه Length نامعتبر است (مثلاً 100-200)" : "Invalid Length range (e.g. 100-200)");
+      return false;
+    }
+    if (ivt && !isValidRangeExpr(ivt)) {
+      setFragError(fa ? "بازه Interval نامعتبر است (مثلاً 10-20)" : "Invalid Interval range (e.g. 10-20)");
+      return false;
+    }
+    setFragError(null);
+    return true;
+  };
 
   const validateExtra = (raw: string) => {
     const trimmed = raw.trim();
@@ -177,6 +253,20 @@ function HostEditorDialog({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!validateExtra(p.extra ?? "")) return;
+    if (
+      !validateFragmentFields(
+        p.fragment_packets ?? "",
+        p.fragment_length ?? "",
+        p.fragment_interval ?? "",
+      )
+    ) {
+      return;
+    }
+    const rawConc = p.mux_concurrency;
+    const muxConc =
+      p.mux_enabled && typeof rawConc === "number" && rawConc >= 1 && rawConc <= 128
+        ? Math.floor(rawConc)
+        : null;
     save({
       ...host,
       profile: {
@@ -194,6 +284,11 @@ function HostEditorDialog({
         xhttp_mode: p.xhttp_mode ?? "",
         extra: (p.extra ?? "").trim(),
         random_user_agent: Boolean(p.random_user_agent),
+        mux_enabled: Boolean(p.mux_enabled),
+        mux_concurrency: muxConc,
+        fragment_packets: (p.fragment_packets ?? "").trim(),
+        fragment_length: (p.fragment_length ?? "").trim(),
+        fragment_interval: (p.fragment_interval ?? "").trim(),
       },
     });
   };
@@ -670,6 +765,128 @@ function HostEditorDialog({
                     />
                     {extraError && <span className="text-xs text-[#F08700]">{extraError}</span>}
                   </label>
+
+                  <div className="rounded-xl bg-[#161616] p-3.5 border border-[#6E6E6E]/25 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-[#FDFDFD]">
+                          {fa ? "تلفیق اتصال (Mux / Multiplex)" : "Connection Multiplexing (Mux)"}
+                        </div>
+                        <div className="text-[11px] text-[#FDFDFD]/60 mt-0.5">
+                          {fa
+                            ? "در Xray JSON، Sing-Box (بدون flow) و پارامتر xmux برای XHTTP اعمال می‌شود."
+                            : "Applied in Xray JSON, Sing-Box (when no flow), and XHTTP xmux extra."}
+                        </div>
+                      </div>
+                      <Switch
+                        size="sm"
+                        checked={Boolean(p.mux_enabled)}
+                        onCheckedChange={(v) =>
+                          patch({
+                            mux_enabled: v,
+                            mux_concurrency: v ? (p.mux_concurrency ?? 8) : null,
+                          })
+                        }
+                      />
+                    </div>
+                    {p.mux_enabled && (
+                      <label className="block max-w-44 space-y-1">
+                        <span className="text-[11px] text-[#FDFDFD]/80">
+                          {fa ? "هم‌زمانی Mux (۱ تا ۱۲۸)" : "Mux Concurrency (1–128)"}
+                        </span>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={1}
+                          max={128}
+                          className="font-mono"
+                          value={p.mux_concurrency ?? ""}
+                          onChange={(e) =>
+                            patch({
+                              mux_concurrency: e.target.value
+                                ? Number(e.target.value)
+                                : null,
+                            })
+                          }
+                          placeholder="8"
+                        />
+                      </label>
+                    )}
+
+                    <div className="border-t border-[#6E6E6E]/20 pt-3 space-y-2.5">
+                      <div className="text-xs font-semibold text-[#FDFDFD]">
+                        {fa ? "قطعه‌بندی TLS Fragment (اختیاری)" : "TLS Fragment Override (Optional)"}
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="space-y-1">
+                          <span className="block text-[11px] text-[#FDFDFD]/80">
+                            Packets
+                          </span>
+                          <AppSelect
+                            value={p.fragment_packets || "none"}
+                            onValueChange={(v) => {
+                              const next = v === "none" ? "" : v;
+                              patch({ fragment_packets: next });
+                              validateFragmentFields(
+                                next,
+                                p.fragment_length ?? "",
+                                p.fragment_interval ?? "",
+                              );
+                            }}
+                            options={[
+                              { value: "none", label: fa ? "غیرفعال" : "Disabled" },
+                              { value: "tlshello", label: "tlshello" },
+                              { value: "1-1", label: "1-1" },
+                              { value: "1-2", label: "1-2" },
+                              { value: "1-3", label: "1-3" },
+                              { value: "1-5", label: "1-5" },
+                            ]}
+                          />
+                        </div>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[#FDFDFD]/80">
+                            Length (bytes)
+                          </span>
+                          <Input
+                            dir="ltr"
+                            className="font-mono"
+                            value={p.fragment_length ?? ""}
+                            onChange={(e) => {
+                              patch({ fragment_length: e.target.value });
+                              validateFragmentFields(
+                                p.fragment_packets ?? "",
+                                e.target.value,
+                                p.fragment_interval ?? "",
+                              );
+                            }}
+                            placeholder="100-200"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[#FDFDFD]/80">
+                            Interval (ms)
+                          </span>
+                          <Input
+                            dir="ltr"
+                            className="font-mono"
+                            value={p.fragment_interval ?? ""}
+                            onChange={(e) => {
+                              patch({ fragment_interval: e.target.value });
+                              validateFragmentFields(
+                                p.fragment_packets ?? "",
+                                p.fragment_length ?? "",
+                                e.target.value,
+                              );
+                            }}
+                            placeholder="10-20"
+                          />
+                        </label>
+                      </div>
+                      {fragError && (
+                        <span className="block text-xs text-[#F08700]">{fragError}</span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -778,7 +995,8 @@ function HostEditorDialog({
                   !ib ||
                   !p.remark.trim() ||
                   !splitValues(addresses).length ||
-                  Boolean(extraError)
+                  Boolean(extraError) ||
+                  Boolean(fragError)
                 }
               >
                 {fa ? "ذخیره هاست" : "Save Host"}
@@ -790,6 +1008,15 @@ function HostEditorDialog({
     </Dialog.Root>
   );
 }
+
+const PREVIEW_FORMATS = [
+  { value: "raw", label: "Raw URIs" },
+  { value: "base64", label: "Base64" },
+  { value: "xray", label: "Xray JSON" },
+  { value: "singbox", label: "Sing-Box JSON" },
+  { value: "clash", label: "Clash YAML" },
+  { value: "zurvan", label: "TheHole TOML" },
+] as const;
 
 function HostPreviewDrawer({
   open,
@@ -806,10 +1033,11 @@ function HostPreviewDrawer({
     enabled: open,
   });
   const [userId, setUserId] = useState("");
+  const [format, setFormat] = useState("raw");
   const effectiveId = userId || usersQuery.data?.[0]?.id || "";
   const preview = useQuery<HostPreviewResponse>({
-    queryKey: ["host-preview", effectiveId],
-    queryFn: () => previewHost(effectiveId),
+    queryKey: ["host-preview", effectiveId, format],
+    queryFn: () => previewHost(effectiveId, format),
     enabled: open && Boolean(effectiveId),
   });
 
@@ -817,16 +1045,16 @@ function HostPreviewDrawer({
     <Drawer.Root open={open} onOpenChange={onOpenChange} direction="right">
       <Drawer.Portal>
         <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
-        <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-xl bg-[#242424] border-s border-[#6E6E6E]/35 p-5 z-50 flex flex-col gap-4 overflow-y-auto overflow-x-hidden text-[#FDFDFD] box-border">
+        <Drawer.Content className="fixed top-0 bottom-0 end-0 w-full max-w-2xl bg-[#242424] border-s border-[#6E6E6E]/35 p-5 z-50 flex flex-col gap-4 overflow-y-auto overflow-x-hidden text-[#FDFDFD] box-border">
           <div className="flex items-center justify-between gap-2 border-b border-[#6E6E6E]/25 pb-3">
             <div>
               <Drawer.Title className="text-base font-semibold">
-                {fa ? "پیش‌نمایش واقعی اشتراک کاربر" : "Live Subscription Preview"}
+                {fa ? "دیباگر چندفرمتی پیش‌نمایش اشتراک" : "Multi-Format Subscription Debugger"}
               </Drawer.Title>
               <p className="text-xs text-[#FDFDFD]/65 mt-0.5">
                 {fa
-                  ? "دقیقاً با همان موتور تولید اشتراک اجرا می‌شود و دلیل حذف هر هاست را نشان می‌دهد."
-                  : "Runs through the real subscription generator and explains why each excluded host was skipped."}
+                  ? "دقیقاً با همان موتور تولید اشتراک اجرا می‌شود؛ هدرها، خروجی نهایی و علت حذف هاست‌ها را ببینید."
+                  : "Runs through the real subscription renderer showing HTTP headers, final payload, and excluded hosts."}
               </p>
             </div>
             <Button size="icon" variant="ghost" onClick={() => onOpenChange(false)}>
@@ -834,18 +1062,24 @@ function HostPreviewDrawer({
             </Button>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex-1">
-              <AppSelect
-                value={effectiveId}
-                onValueChange={setUserId}
-                placeholder={fa ? "انتخاب کاربر" : "Select Client"}
-                options={(usersQuery.data ?? []).map((u) => ({
-                  value: u.id,
-                  label: `${u.username} (${u.status})`,
-                }))}
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_10.5rem_auto] items-center gap-2">
+            <AppSelect
+              value={effectiveId}
+              onValueChange={setUserId}
+              placeholder={fa ? "انتخاب کاربر" : "Select Client"}
+              options={(usersQuery.data ?? []).map((u) => ({
+                value: u.id,
+                label: `${u.username} (${u.status})`,
+              }))}
+            />
+            <AppSelect
+              value={format}
+              onValueChange={setFormat}
+              options={PREVIEW_FORMATS.map((f) => ({
+                value: f.value,
+                label: f.label,
+              }))}
+            />
             <Button
               size="icon"
               variant="secondary"
@@ -875,10 +1109,67 @@ function HostPreviewDrawer({
                 >
                   {preview.data.effective_status}
                 </Badge>
+                <Badge tone="blue">{preview.data.selected_format.toUpperCase()}</Badge>
                 <span className="ms-auto font-mono text-[#FDFDFD]/70">
                   {fa ? "منتشرشده" : "Published"}: {preview.data.published.length} ·{" "}
                   {fa ? "حذف‌شده" : "Excluded"}: {preview.data.excluded.length}
                 </span>
+              </div>
+
+              <div className="rounded-xl bg-[#161616] p-3.5 border border-[#6E6E6E]/25 space-y-2">
+                <h3 className="text-xs font-semibold text-[#FDFDFD]/85">
+                  {fa ? "هدرهای پاسخ HTTP" : "HTTP Response Headers"}
+                </h3>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  {Object.entries(preview.data.response_headers ?? {}).map(([k, v]) => (
+                    <div
+                      key={k}
+                      dir="ltr"
+                      className="flex flex-wrap items-baseline justify-between gap-2 rounded-md bg-[#242424] px-2.5 py-1.5"
+                    >
+                      <span className="text-[#007BB5] shrink-0">{k}</span>
+                      <span className="text-[#FDFDFD]/85 break-all text-end">{v}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#161616] p-3.5 border border-[#6E6E6E]/25 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-[#FDFDFD]/85">
+                    {fa ? "خروجی رندرشده" : "Rendered Payload"} ({preview.data.content_type})
+                  </h3>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!preview.data.rendered_payload}
+                    onClick={async () => {
+                      const ok = await copyToClipboard(preview.data.rendered_payload);
+                      if (ok) {
+                        toast.success(fa ? "خروجی کپی شد" : "Payload copied");
+                      } else {
+                        toast.error(fa ? "خطا در کپی" : "Copy failed");
+                      }
+                    }}
+                  >
+                    <Copy size={13} />
+                    {fa ? "کپی" : "Copy"}
+                  </Button>
+                </div>
+                {preview.data.rendered_payload ? (
+                  <pre
+                    dir="ltr"
+                    className="max-h-72 overflow-auto rounded-lg bg-[#242424] border border-[#6E6E6E]/25 p-3 font-mono text-[11px] text-[#FDFDFD]/90 whitespace-pre-wrap break-all"
+                  >
+                    {preview.data.rendered_payload}
+                  </pre>
+                ) : (
+                  <div className="rounded-lg bg-[#242424] p-3 text-[#FDFDFD]/60">
+                    {fa
+                      ? "هیچ مسیری با این فرمت سازگار نیست."
+                      : "No active endpoints are compatible with this format."}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -977,6 +1268,14 @@ export function HostsPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [drag, setDrag] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [orderedHosts, setOrderedHosts] = useState<Host[]>([]);
+  const latestOrderRef = useRef<Host[]>([]);
+
+  useEffect(() => {
+    setOrderedHosts(hosts);
+    latestOrderRef.current = hosts;
+  }, [catalog.data]);
 
   const inbound = (h: Host) => available.find((i) => i.id === h.inbound_id);
   const filtered = hosts.filter((h) => {
@@ -1039,7 +1338,18 @@ export function HostsPage() {
     const from = hosts.findIndex((h) => h.id === id);
     if (!sortable || from < 0 || to < 0 || to >= hosts.length || from === to) return;
     next.splice(to, 0, ...next.splice(from, 1));
-    void save(next);
+    void publish(next).catch(() => undefined);
+  };
+
+  const commitReorder = () => {
+    const next = latestOrderRef.current;
+    const same =
+      next.length === hosts.length && next.every((h, idx) => h.id === hosts[idx]?.id);
+    if (!sortable || same) return;
+    void publish(next).catch(() => {
+      setOrderedHosts(hosts);
+      latestOrderRef.current = hosts;
+    });
   };
 
   const toggle = (group: Host[], disabled: boolean) =>
@@ -1292,170 +1602,234 @@ export function HostsPage() {
         )}
       </AnimatePresence>
 
-      <div
-        className={
-          cards ? "grid gap-3 md:grid-cols-2 xl:grid-cols-3" : "space-y-2.5"
-        }
-      >
-        {filtered.map((h, index) => {
+      {(() => {
+        const renderCard = (
+          h: Host,
+          index: number,
+          gripProps?: { onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void },
+        ) => {
           const p = h.profile;
           const ib = inbound(h);
           const selectedNow = selected.includes(h.id);
-          return (
-            <motion.div
-              layout="position"
-              key={h.id}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (drag) move(drag, index);
-                setDrag(null);
-              }}
-            >
-              <Card
-                className={
-                  "p-4 h-full flex gap-4 hover-lift " +
-                  (cards
-                    ? "flex-col"
-                    : "flex-col xl:flex-row xl:items-center ") +
-                  (selectedNow ? " border-[#007BB5]" : "")
-                }
-              >
-                <div className="flex gap-3 items-start xl:items-center min-w-0 flex-1">
-                  <div
-                    draggable={sortable}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData("text/plain", h.id);
-                      setDrag(h.id);
-                    }}
-                    onDragEnd={() => setDrag(null)}
-                    className={
-                      "mt-0.5 xl:mt-0 " +
-                      (sortable ? "cursor-grab text-[#6E6E6E] hover:text-[#FDFDFD]" : "opacity-30")
-                    }
-                  >
-                    <GripVertical size={17} />
-                  </div>
-                  <Switch
-                    size="sm"
-                    aria-label={p.remark}
-                    checked={selectedNow}
-                    onCheckedChange={(v) =>
-                      setSelected(
-                        v
-                          ? [...selected, h.id]
-                          : selected.filter((id) => id !== h.id),
-                      )
-                    }
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm text-[#FDFDFD] break-words">
-                        {p.remark}
-                      </span>
-                      {p.disabled || !ib?.is_enabled ? (
-                        <Badge tone="orange">{fa ? "غیرفعال" : "Inactive"}</Badge>
-                      ) : (
-                        <Badge tone="blue">{fa ? "فعال" : "Active"}</Badge>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#FDFDFD]/70">
-                      <span className="font-mono">
-                        {ib?.tag ?? (fa ? "اینباند مفقود" : "Missing Inbound")}
-                      </span>
-                      {ib && <Badge tone="grey">{ib.protocol.toUpperCase()}</Badge>}
-                      {p.xhttp_mode && <Badge tone="grey">{p.xhttp_mode}</Badge>}
-                      {p.statuses.length > 0 && (
-                        <Badge tone="grey">{p.statuses.join(", ")}</Badge>
-                      )}
-                      {h.legacy_node_id && (
-                        <Badge tone="orange">
-                          {nodes.data?.find((n) => n.id === h.legacy_node_id)?.name ??
-                            (fa ? "نود حذف‌شده" : "Missing Node")}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex-1 min-w-0 text-xs space-y-1 rounded-lg bg-[#161616] px-3 py-2 border border-[#6E6E6E]/20">
-                  <div dir="ltr" className="font-mono text-[#FDFDFD]/90 break-all">
-                    {p.addresses.join(", ")}
-                  </div>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-[#FDFDFD]/65">
-                    <span>
-                      {fa ? "پورت" : "Port"}: {p.port ?? ib?.port ?? "—"}
-                    </span>
-                    <span>
-                      {fa ? "امنیت" : "Sec"}:{" "}
-                      {p.security ? p.security.toUpperCase() : fa ? "ارث‌بری" : "Inherit"}
-                    </span>
-                    {p.sni.length > 0 && <span>SNI: {p.sni[0]}</span>}
-                    {p.allow_insecure && <span className="text-[#F08700]">Insecure</span>}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1 items-center">
-                  <Switch
-                    aria-label={fa ? "انتشار" : "Publish"}
-                    disabled={busy || !ib}
-                    checked={!p.disabled}
-                    onCheckedChange={(v) => toggle([h], !v)}
-                  />
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!sortable || index === 0}
-                    title={fa ? "بالاتر" : "Move Up"}
-                    onClick={() => move(h.id, index - 1)}
-                  >
-                    <ChevronUp size={16} />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!sortable || index === hosts.length - 1}
-                    title={fa ? "پایین‌تر" : "Move Down"}
-                    onClick={() => move(h.id, index + 1)}
-                  >
-                    <ChevronDown size={16} />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={busy}
-                    title={fa ? "تکثیر" : "Duplicate"}
-                    onClick={() =>
-                      start({
-                        ...h,
-                        id: hostId(),
-                        legacy_node_id: null,
-                        profile: {
-                          ...p,
-                          disabled: true,
-                          remark: p.remark + (fa ? " · کپی" : " · Copy"),
-                        },
-                      })
-                    }
-                  >
-                    <Copy size={15} />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => start(h)}
-                  >
-                    <Pencil size={13} />
-                    {fa ? "ویرایش" : "Edit"}
-                  </Button>
-                  {removeAction([h])}
-                </div>
-              </Card>
-            </motion.div>
+          const hasFrag = Boolean(
+            p.fragment_packets?.trim() ||
+              p.fragment_length?.trim() ||
+              p.fragment_interval?.trim(),
           );
-        })}
-      </div>
+          const isDropTarget = cards && dragOverId === h.id && drag !== h.id;
+          return (
+            <Card
+              className={
+                "p-4 h-full flex gap-4 hover-lift " +
+                (cards
+                  ? "flex-col"
+                  : "flex-col xl:flex-row xl:items-center ") +
+                (selectedNow || isDropTarget ? " border-[#007BB5]" : "")
+              }
+            >
+              <div className="flex gap-3 items-start xl:items-center min-w-0 flex-1">
+                <div
+                  draggable={cards && sortable}
+                  onPointerDown={gripProps?.onPointerDown}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("text/plain", h.id);
+                    setDrag(h.id);
+                  }}
+                  onDragEnd={() => {
+                    setDrag(null);
+                    setDragOverId(null);
+                  }}
+                  className={
+                    "mt-0.5 xl:mt-0 touch-none select-none " +
+                    (sortable ? "cursor-grab active:cursor-grabbing text-[#6E6E6E] hover:text-[#FDFDFD]" : "opacity-30")
+                  }
+                >
+                  <GripVertical size={17} />
+                </div>
+                <Switch
+                  size="sm"
+                  aria-label={p.remark}
+                  checked={selectedNow}
+                  onCheckedChange={(v) =>
+                    setSelected(
+                      v
+                        ? [...selected, h.id]
+                        : selected.filter((id) => id !== h.id),
+                    )
+                  }
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-sm text-[#FDFDFD] break-words">
+                      {p.remark}
+                    </span>
+                    {p.disabled || !ib?.is_enabled ? (
+                      <Badge tone="orange">{fa ? "غیرفعال" : "Inactive"}</Badge>
+                    ) : (
+                      <Badge tone="blue">{fa ? "فعال" : "Active"}</Badge>
+                    )}
+                    {p.mux_enabled && (
+                      <Badge tone="blue" className="font-mono">
+                        Mux{p.mux_concurrency ? ` · ${p.mux_concurrency}` : ""}
+                      </Badge>
+                    )}
+                    {hasFrag && (
+                      <Badge tone="blue">Fragment</Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#FDFDFD]/70">
+                    <span className="font-mono">
+                      {ib?.tag ?? (fa ? "اینباند مفقود" : "Missing Inbound")}
+                    </span>
+                    {ib && <Badge tone="grey">{ib.protocol.toUpperCase()}</Badge>}
+                    {p.xhttp_mode && <Badge tone="grey">{p.xhttp_mode}</Badge>}
+                    {p.statuses.length > 0 && (
+                      <Badge tone="grey">{p.statuses.join(", ")}</Badge>
+                    )}
+                    {h.legacy_node_id && (
+                      <Badge tone="orange">
+                        {nodes.data?.find((n) => n.id === h.legacy_node_id)?.name ??
+                          (fa ? "نود حذف‌شده" : "Missing Node")}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 min-w-0 text-xs space-y-1 rounded-lg bg-[#161616] px-3 py-2 border border-[#6E6E6E]/20">
+                <div dir="ltr" className="font-mono text-[#FDFDFD]/90 break-all">
+                  {p.addresses.join(", ")}
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-[#FDFDFD]/65">
+                  <span>
+                    {fa ? "پورت" : "Port"}: {p.port ?? ib?.port ?? "—"}
+                  </span>
+                  <span>
+                    {fa ? "امنیت" : "Sec"}:{" "}
+                    {p.security ? p.security.toUpperCase() : fa ? "ارث‌بری" : "Inherit"}
+                  </span>
+                  {p.sni.length > 0 && <span>SNI: {p.sni[0]}</span>}
+                  {p.allow_insecure && <span className="text-[#F08700]">Insecure</span>}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1 items-center">
+                <Switch
+                  aria-label={fa ? "انتشار" : "Publish"}
+                  disabled={busy || !ib}
+                  checked={!p.disabled}
+                  onCheckedChange={(v) => toggle([h], !v)}
+                />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!sortable || index === 0}
+                  title={fa ? "بالاتر" : "Move Up"}
+                  onClick={() => move(h.id, index - 1)}
+                >
+                  <ChevronUp size={16} />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!sortable || index === hosts.length - 1}
+                  title={fa ? "پایین‌تر" : "Move Down"}
+                  onClick={() => move(h.id, index + 1)}
+                >
+                  <ChevronDown size={16} />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={busy}
+                  title={fa ? "تکثیر" : "Duplicate"}
+                  onClick={() =>
+                    start({
+                      ...h,
+                      id: hostId(),
+                      legacy_node_id: null,
+                      profile: {
+                        ...p,
+                        disabled: true,
+                        remark: p.remark + (fa ? " · کپی" : " · Copy"),
+                      },
+                    })
+                  }
+                >
+                  <Copy size={15} />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => start(h)}
+                >
+                  <Pencil size={13} />
+                  {fa ? "ویرایش" : "Edit"}
+                </Button>
+                {removeAction([h])}
+              </div>
+            </Card>
+          );
+        };
+
+        if (!cards && sortable) {
+          return (
+            <Reorder.Group
+              axis="y"
+              values={orderedHosts}
+              onReorder={(next) => {
+                setOrderedHosts(next);
+                latestOrderRef.current = next;
+              }}
+              className="space-y-2.5 p-0 m-0"
+            >
+              {orderedHosts.map((h, index) => (
+                <HostListReorderItem
+                  key={h.id}
+                  host={h}
+                  sortable={sortable}
+                  onDragFinished={commitReorder}
+                >
+                  {(gripProps) => renderCard(h, index, gripProps)}
+                </HostListReorderItem>
+              ))}
+            </Reorder.Group>
+          );
+        }
+
+        return (
+          <div
+            className={
+              cards ? "grid gap-3 md:grid-cols-2 xl:grid-cols-3" : "space-y-2.5"
+            }
+          >
+            {filtered.map((h, index) => (
+              <motion.div
+                layout="position"
+                key={h.id}
+                onDragOver={(e) => {
+                  if (cards && sortable) {
+                    e.preventDefault();
+                    setDragOverId(h.id);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === h.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverId(null);
+                  if (drag) move(drag, index);
+                  setDrag(null);
+                }}
+              >
+                {renderCard(h, index)}
+              </motion.div>
+            ))}
+          </div>
+        );
+      })()}
 
       {filtered.length === 0 && !issue && (
         <Card className="p-10 flex flex-col gap-3 items-center text-center">

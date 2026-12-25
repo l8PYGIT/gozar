@@ -619,6 +619,54 @@ pub(super) fn render_payload(
     }
 }
 
+pub(super) fn build_sub_headers(
+    sub: &SubscriptionProfile,
+    content_type: &str,
+    interval: u8,
+    settings: &SubSettings,
+) -> std::collections::BTreeMap<String, String> {
+    use base64::Engine;
+    let mut headers = std::collections::BTreeMap::new();
+    let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
+    headers.insert("content-type".to_owned(), content_type.to_owned());
+    headers.insert(
+        "subscription-userinfo".to_owned(),
+        format!(
+            "upload=0; download={}; total={}; expire={expire_ts}",
+            sub.traffic_used_bytes, sub.traffic_limit_bytes
+        ),
+    );
+    headers.insert("profile-update-interval".to_owned(), interval.to_string());
+    if !settings.profile_title.is_empty() {
+        headers.insert(
+            "profile-title".to_owned(),
+            format!(
+                "base64:{}",
+                base64::engine::general_purpose::STANDARD.encode(settings.profile_title.as_bytes())
+            ),
+        );
+    }
+    if !settings.support_url.is_empty() {
+        headers.insert("support-url".to_owned(), settings.support_url.clone());
+    }
+    if !settings.profile_web_page_url.is_empty() {
+        headers.insert(
+            "profile-web-page-url".to_owned(),
+            settings.profile_web_page_url.clone(),
+        );
+    }
+    if !settings.announce.is_empty() {
+        headers.insert(
+            "announce".to_owned(),
+            format!(
+                "base64:{}",
+                base64::engine::general_purpose::STANDARD.encode(settings.announce.as_bytes())
+            ),
+        );
+    }
+    headers
+}
+
 fn build_sub_response(
     sub: &SubscriptionProfile,
     content_type: &str,
@@ -626,51 +674,15 @@ fn build_sub_response(
     interval: u8,
     settings: &SubSettings,
 ) -> Response {
-    use base64::Engine;
-    let expire_ts = sub.expire_at.map_or(0, |dt| dt.timestamp());
-    let userinfo = format!(
-        "upload=0; download={}; total={}; expire={expire_ts}",
-        sub.traffic_used_bytes, sub.traffic_limit_bytes
-    );
     let mut resp = body.into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
-    if let Ok(ct) = HeaderValue::from_str(content_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
-        resp.headers_mut().insert("subscription-userinfo", ui);
-    }
-    resp.headers_mut().insert(
-        "profile-update-interval",
-        HeaderValue::from(u16::from(interval)),
-    );
-    if !settings.profile_title.is_empty() {
-        let b64 = format!(
-            "base64:{}",
-            base64::engine::general_purpose::STANDARD.encode(settings.profile_title.as_bytes())
-        );
-        if let Ok(val) = HeaderValue::from_str(&b64) {
-            resp.headers_mut().insert("profile-title", val);
-        }
-    }
-    if !settings.support_url.is_empty()
-        && let Ok(val) = HeaderValue::from_str(&settings.support_url)
-    {
-        resp.headers_mut().insert("support-url", val);
-    }
-    if !settings.profile_web_page_url.is_empty()
-        && let Ok(val) = HeaderValue::from_str(&settings.profile_web_page_url)
-    {
-        resp.headers_mut().insert("profile-web-page-url", val);
-    }
-    if !settings.announce.is_empty() {
-        let b64 = format!(
-            "base64:{}",
-            base64::engine::general_purpose::STANDARD.encode(settings.announce.as_bytes())
-        );
-        if let Ok(val) = HeaderValue::from_str(&b64) {
-            resp.headers_mut().insert("announce", val);
+    for (name, value) in build_sub_headers(sub, content_type, interval, settings) {
+        if let (Ok(k), Ok(v)) = (
+            header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            resp.headers_mut().insert(k, v);
         }
     }
     resp

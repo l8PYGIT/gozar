@@ -57,6 +57,11 @@ pub struct Profile {
     pub download_addresses: Vec<String>,
     pub download_sni: String,
     pub download_port: Option<u16>,
+    pub mux_enabled: bool,
+    pub mux_concurrency: Option<u16>,
+    pub fragment_packets: String,
+    pub fragment_length: String,
+    pub fragment_interval: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

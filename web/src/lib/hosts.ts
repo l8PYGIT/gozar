@@ -29,6 +29,11 @@ export type Profile = {
   download_addresses?: string[];
   download_sni?: string;
   download_port?: number | null;
+  mux_enabled?: boolean;
+  mux_concurrency?: number | null;
+  fragment_packets?: string;
+  fragment_length?: string;
+  fragment_interval?: string;
 };
 export type Host = {
   id: string;
@@ -59,6 +64,10 @@ export type HostPreviewResponse = {
   username: string;
   effective_status: string;
   online_nodes: number;
+  selected_format: string;
+  content_type: string;
+  rendered_payload: string;
+  response_headers: Record<string, string>;
   formats: Coverage[];
   published: PreviewPublishedItem[];
   excluded: PreviewExcludedItem[];
@@ -67,8 +76,10 @@ export const hostQuery = {
   queryKey: ["host-catalog"],
   queryFn: () => apiFetch<Catalog>("/hosts"),
 };
-export function previewHost(userId: string) {
-  return apiFetch<HostPreviewResponse>(`/hosts/preview/${encodeURIComponent(userId)}`);
+export function previewHost(userId: string, format = "raw") {
+  return apiFetch<HostPreviewResponse>(
+    `/hosts/preview/${encodeURIComponent(userId)}?format=${encodeURIComponent(format)}`,
+  );
 }
 export function isSplitInbound(ib?: InboundRecord): boolean {
   if (!ib) return false;
@@ -126,5 +137,10 @@ export const createHost = (inbound_id: string | null): Host => ({
     download_addresses: [],
     download_sni: "",
     download_port: null,
+    mux_enabled: false,
+    mux_concurrency: null,
+    fragment_packets: "",
+    fragment_length: "",
+    fragment_interval: "",
   },
 });

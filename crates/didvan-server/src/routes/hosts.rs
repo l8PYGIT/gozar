@@ -1,7 +1,7 @@
 use crate::{auth::AuthContext, error::ApiError, state::AppState};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
 };
 use axum_extra::extract::Host as ReqHost;
@@ -51,6 +51,34 @@ fn valid_extra(raw: &str) -> bool {
             && serde_json::from_str::<Value>(trimmed).is_ok_and(|v| v.is_object()))
 }
 
+fn valid_range_expr(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return false;
+    }
+    if let Some((a, b)) = trimmed.split_once('-') {
+        let (Ok(lo), Ok(hi)) = (a.parse::<u32>(), b.parse::<u32>()) else {
+            return false;
+        };
+        lo > 0 && lo <= hi
+    } else {
+        trimmed.parse::<u32>().is_ok_and(|v| v > 0)
+    }
+}
+
+fn valid_fragment(p: &Profile) -> bool {
+    let pk = p.fragment_packets.trim();
+    let ln = p.fragment_length.trim();
+    let iv = p.fragment_interval.trim();
+    if pk.is_empty() && ln.is_empty() && iv.is_empty() {
+        return true;
+    }
+    let pk_ok = pk.is_empty() || pk == "tlshello" || valid_range_expr(pk);
+    let ln_ok = ln.is_empty() || valid_range_expr(ln);
+    let iv_ok = iv.is_empty() || valid_range_expr(iv);
+    pk_ok && ln_ok && iv_ok
+}
+
 fn valid(p: &Profile) -> bool {
     clean(&p.machine) && clean(&p.uplink) && clean(&p.dns_provider) && clean(&p.certificate)
         && p.certificate_expires.is_none_or(|t|chrono::DateTime::from_timestamp(t,0).is_some())
@@ -87,6 +115,8 @@ fn valid(p: &Profile) -> bool {
             "" | "auto" | "packet-up" | "stream-up" | "stream-one"
         )
         && valid_extra(&p.extra)
+        && p.mux_concurrency.is_none_or(|c| (1..=128).contains(&c))
+        && valid_fragment(p)
 }
 
 pub async fn save(
@@ -351,6 +381,22 @@ fn apply_with_address(
     } else if let Some(host) = p.http_hosts.choose(&mut rng) {
         tr["host"] = json!(host);
     }
+    if p.mux_enabled {
+        tr["mux"] = json!({
+            "enabled": true,
+            "concurrency": p.mux_concurrency.unwrap_or(8),
+        });
+    }
+    let fp_pk = p.fragment_packets.trim();
+    let fp_ln = p.fragment_length.trim();
+    let fp_iv = p.fragment_interval.trim();
+    if !fp_pk.is_empty() || !fp_ln.is_empty() || !fp_iv.is_empty() {
+        tr["fragment"] = json!({
+            "packets": if fp_pk.is_empty() { "tlshello" } else { fp_pk },
+            "length": if fp_ln.is_empty() { "100-200" } else { fp_ln },
+            "interval": if fp_iv.is_empty() { "10-20" } else { fp_iv },
+        });
+    }
     item.tls_json = tls.to_string();
     item.transport_json = tr.to_string();
     item
@@ -450,20 +496,31 @@ pub struct PreviewExcludedItem {
     pub reason: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PreviewQuery {
+    pub format: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct HostPreviewResponse {
     pub user_id: Uuid,
     pub username: String,
     pub effective_status: String,
     pub online_nodes: u32,
+    pub selected_format: String,
+    pub content_type: String,
+    pub rendered_payload: String,
+    pub response_headers: std::collections::BTreeMap<String, String>,
     pub formats: Value,
     pub published: Vec<PreviewPublishedItem>,
     pub excluded: Vec<PreviewExcludedItem>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_excluded_preview(
     catalog: &Catalog,
     published_host_ids: &HashSet<Uuid>,
+    incompatible_host_ids: &HashSet<Uuid>,
     all_inbounds: &[InboundRecord],
     bindings: &[didvan_shared::UserInboundBinding],
     assigned_nodes: &[Uuid],
@@ -479,7 +536,9 @@ fn build_excluded_preview(
             .inbound_id
             .and_then(|id| all_inbounds.iter().find(|i| i.id == id));
         let tag = ib.map_or_else(|| "—".to_owned(), |i| i.tag.clone());
-        let reason = if h.profile.disabled {
+        let reason = if incompatible_host_ids.contains(&h.id) {
+            "incompatible_with_format"
+        } else if h.profile.disabled {
             "disabled_host"
         } else if ib.is_none() {
             "missing_inbound"
@@ -516,6 +575,7 @@ fn build_excluded_preview(
     excluded
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn preview(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -523,8 +583,24 @@ pub async fn preview(
     headers: HeaderMap,
     uri: Uri,
     Path(user_id): Path<Uuid>,
+    Query(query): Query<PreviewQuery>,
 ) -> Result<Json<HostPreviewResponse>, ApiError> {
     auth.require_permission(&state, "hosts", false).await?;
+    let selected_format = query
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("raw")
+        .to_ascii_lowercase();
+    if !matches!(
+        selected_format.as_str(),
+        "raw" | "base64" | "xray" | "singbox" | "clash" | "zurvan"
+    ) {
+        return Err(ApiError::BadRequest(
+            "format must be one of raw, base64, xray, singbox, clash, or zurvan".to_owned(),
+        ));
+    }
     let user = state
         .db
         .get_user_by_id(user_id)
@@ -536,7 +612,7 @@ pub async fn preview(
         .await?
         .ok_or_else(|| ApiError::NotFound("Subscription not found".into()))?;
     let eff_status = super::subscriptions::effective_status(&sub);
-    let catalog = super::resilience::catalog_for(&state,sub.id).await?;
+    let catalog = super::resilience::catalog_for(&state, sub.id).await?;
     let all_inbounds = state.db.list_inbounds().await?;
     let bindings = state.db.list_all_user_inbound_bindings().await?;
     let panel_host = super::subscriptions::resolve_panel_host(
@@ -551,18 +627,45 @@ pub async fn preview(
             ib.is_enabled && crate::config_gen::is_user_allowed_on_inbound(ib, sub.id, &bindings)
         });
     }
-    effective_inbounds.sort_by_key(|i|i.sub_sort_order);
-    let formats=super::resilience::coverage(&catalog,&effective_inbounds);
+    effective_inbounds.sort_by_key(|i| i.sub_sort_order);
+    let formats = super::resilience::coverage(&catalog, &effective_inbounds);
+    let mut format_inbounds = Vec::new();
+    let mut incompatible_host_ids = HashSet::new();
+    for ib in &effective_inbounds {
+        if super::payload::supports(ib, &selected_format) {
+            format_inbounds.push(ib.clone());
+        } else if let Some(h) = super::resilience::source(&catalog, ib) {
+            incompatible_host_ids.insert(h.id);
+        }
+    }
+    let (content_type, rendered_payload) = if format_inbounds.is_empty() {
+        ("text/plain; charset=utf-8", String::new())
+    } else {
+        super::subscriptions::render_payload(
+            &selected_format,
+            &panel_host,
+            &sub,
+            &format_inbounds,
+            &bindings,
+        )
+    };
+    let sub_settings = super::subscriptions::load_sub_settings(&state).await;
+    let response_headers = super::subscriptions::build_sub_headers(
+        &sub,
+        content_type,
+        sub_settings.update_interval_hours,
+        &sub_settings,
+    );
     let uris = crate::share_uri::build_share_uris(
         &panel_host,
         None,
         &sub,
-        &effective_inbounds,
+        &format_inbounds,
         &bindings,
     );
     let mut published = Vec::new();
-    for (ib, item) in effective_inbounds.iter().zip(uris.iter()) {
-        let host_id=super::resilience::source(&catalog,ib).map(|h|h.id);
+    for (ib, item) in format_inbounds.iter().zip(uris.iter()) {
+        let host_id = super::resilience::source(&catalog, ib).map(|h| h.id);
         published.push(PreviewPublishedItem {
             host_id,
             inbound_id: ib.id,
@@ -586,6 +689,7 @@ pub async fn preview(
     let excluded = build_excluded_preview(
         &catalog,
         &published_host_ids,
+        &incompatible_host_ids,
         &all_inbounds,
         &bindings,
         &assigned_nodes,
@@ -597,6 +701,10 @@ pub async fn preview(
         username: sub.username,
         effective_status: eff_status.to_owned(),
         online_nodes,
+        selected_format,
+        content_type: content_type.to_owned(),
+        rendered_payload,
+        response_headers,
         formats,
         published,
         excluded,
