@@ -106,7 +106,10 @@ pub fn api_router() -> Router<AppState> {
             "/outbounds",
             get(proxy::list_outbounds).post(proxy::create_outbound),
         )
-        .route("/outbounds/{id}", delete(proxy::delete_outbound))
+        .route(
+            "/outbounds/{id}",
+            put(proxy::update_outbound).delete(proxy::delete_outbound),
+        )
         .route(
             "/certificates",
             get(proxy::list_certificates).post(proxy::create_certificate),
@@ -121,7 +124,10 @@ pub fn api_router() -> Router<AppState> {
             "/routing-rules",
             get(proxy::list_routing_rules).post(proxy::create_routing_rule),
         )
-        .route("/routing-rules/{id}", delete(proxy::delete_routing_rule))
+        .route(
+            "/routing-rules/{id}",
+            put(proxy::update_routing_rule).delete(proxy::delete_routing_rule),
+        )
         .route(
             "/dns",
             get(proxy::get_dns_config).put(proxy::update_dns_config),

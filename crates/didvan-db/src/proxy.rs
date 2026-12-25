@@ -308,7 +308,7 @@ impl Database {
 
     pub async fn list_outbounds(&self) -> Result<Vec<OutboundRecord>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, node_id, tag, protocol, settings_json, is_default, created_at, updated_at \
+            "SELECT id, node_id, node_ids_json, tag, protocol, settings_json, is_default, created_at, updated_at \
              FROM outbounds ORDER BY is_default DESC, created_at ASC",
         )
         .fetch_all(self.pool())
@@ -324,18 +324,20 @@ impl Database {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
+        let node_ids_json = serde_json::to_string(&req.node_ids)
+            .map_err(|e| DbError::InvalidData(e.to_string()))?;
         if req.is_default {
-            sqlx::query("UPDATE outbounds SET is_default = 0 WHERE node_id = ?1")
-                .bind(node_id.to_string())
+            sqlx::query("UPDATE outbounds SET is_default = 0")
                 .execute(self.pool())
                 .await?;
         }
         sqlx::query(
-            "INSERT INTO outbounds (id, node_id, tag, protocol, settings_json, is_default, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            "INSERT INTO outbounds (id, node_id, node_ids_json, tag, protocol, settings_json, is_default, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         )
         .bind(id.to_string())
         .bind(node_id.to_string())
+        .bind(&node_ids_json)
         .bind(req.tag.trim())
         .bind(req.protocol.trim())
         .bind(&req.settings_json)
@@ -347,6 +349,7 @@ impl Database {
         Ok(OutboundRecord {
             id,
             node_id,
+            node_ids: req.node_ids.clone(),
             tag: req.tag.trim().to_owned(),
             protocol: req.protocol.trim().to_owned(),
             settings_json: req.settings_json.clone(),
@@ -354,6 +357,60 @@ impl Database {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    pub async fn update_outbound(
+        &self,
+        id: Uuid,
+        req: &UpsertOutboundRequest,
+    ) -> Result<Option<OutboundRecord>, DbError> {
+        let existing = sqlx::query(
+            "SELECT id, node_id, node_ids_json, tag, protocol, settings_json, is_default, created_at, updated_at \
+             FROM outbounds WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(row) = existing else {
+            return Ok(None);
+        };
+        let current = parse_outbound_row(&row)?;
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let node_ids_json = serde_json::to_string(&req.node_ids)
+            .map_err(|e| DbError::InvalidData(e.to_string()))?;
+        if req.is_default {
+            sqlx::query("UPDATE outbounds SET is_default = 0 WHERE id != ?1")
+                .bind(id.to_string())
+                .execute(self.pool())
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE outbounds \
+             SET node_ids_json = ?2, tag = ?3, protocol = ?4, settings_json = ?5, is_default = ?6, updated_at = ?7 \
+             WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .bind(&node_ids_json)
+        .bind(req.tag.trim())
+        .bind(req.protocol.trim())
+        .bind(&req.settings_json)
+        .bind(i64::from(req.is_default))
+        .bind(&now_str)
+        .execute(self.pool())
+        .await?;
+
+        Ok(Some(OutboundRecord {
+            id,
+            node_id: current.node_id,
+            node_ids: req.node_ids.clone(),
+            tag: req.tag.trim().to_owned(),
+            protocol: req.protocol.trim().to_owned(),
+            settings_json: req.settings_json.clone(),
+            is_default: req.is_default,
+            created_at: current.created_at,
+            updated_at: now,
+        }))
     }
 
     pub async fn delete_outbound(&self, id: Uuid) -> Result<bool, DbError> {
@@ -476,7 +533,7 @@ impl Database {
 
     pub async fn list_routing_rules(&self) -> Result<Vec<RoutingRuleRecord>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, node_id, priority, name, match_json, outbound_tag, is_enabled, created_at \
+            "SELECT id, node_id, node_ids_json, priority, name, match_json, outbound_tag, is_enabled, created_at \
              FROM routing_rules ORDER BY priority ASC, created_at ASC",
         )
         .fetch_all(self.pool())
@@ -491,12 +548,15 @@ impl Database {
     ) -> Result<RoutingRuleRecord, DbError> {
         let id = Uuid::new_v4();
         let now = Utc::now();
+        let node_ids_json = serde_json::to_string(&req.node_ids)
+            .map_err(|e| DbError::InvalidData(e.to_string()))?;
         sqlx::query(
-            "INSERT INTO routing_rules (id, node_id, priority, name, match_json, outbound_tag, is_enabled, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO routing_rules (id, node_id, node_ids_json, priority, name, match_json, outbound_tag, is_enabled, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
         .bind(id.to_string())
         .bind(node_id.to_string())
+        .bind(&node_ids_json)
         .bind(i64::from(req.priority))
         .bind(req.name.trim())
         .bind(&req.match_json)
@@ -509,6 +569,7 @@ impl Database {
         Ok(RoutingRuleRecord {
             id,
             node_id,
+            node_ids: req.node_ids.clone(),
             priority: req.priority,
             name: req.name.trim().to_owned(),
             match_json: req.match_json.clone(),
@@ -516,6 +577,52 @@ impl Database {
             is_enabled: req.is_enabled,
             created_at: now,
         })
+    }
+
+    pub async fn update_routing_rule(
+        &self,
+        id: Uuid,
+        req: &UpsertRoutingRuleRequest,
+    ) -> Result<Option<RoutingRuleRecord>, DbError> {
+        let existing = sqlx::query(
+            "SELECT id, node_id, node_ids_json, priority, name, match_json, outbound_tag, is_enabled, created_at \
+             FROM routing_rules WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(row) = existing else {
+            return Ok(None);
+        };
+        let current = parse_routing_rule_row(&row)?;
+        let node_ids_json = serde_json::to_string(&req.node_ids)
+            .map_err(|e| DbError::InvalidData(e.to_string()))?;
+        sqlx::query(
+            "UPDATE routing_rules \
+             SET node_ids_json = ?2, priority = ?3, name = ?4, match_json = ?5, outbound_tag = ?6, is_enabled = ?7 \
+             WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .bind(&node_ids_json)
+        .bind(i64::from(req.priority))
+        .bind(req.name.trim())
+        .bind(&req.match_json)
+        .bind(req.outbound_tag.trim())
+        .bind(i64::from(req.is_enabled))
+        .execute(self.pool())
+        .await?;
+
+        Ok(Some(RoutingRuleRecord {
+            id,
+            node_id: current.node_id,
+            node_ids: req.node_ids.clone(),
+            priority: req.priority,
+            name: req.name.trim().to_owned(),
+            match_json: req.match_json.clone(),
+            outbound_tag: req.outbound_tag.trim().to_owned(),
+            is_enabled: req.is_enabled,
+            created_at: current.created_at,
+        }))
     }
 
     pub async fn delete_routing_rule(&self, id: Uuid) -> Result<bool, DbError> {
@@ -872,9 +979,14 @@ fn parse_inbound_row(row: &sqlx::sqlite::SqliteRow) -> Result<InboundRecord, DbE
     })
 }
 
+fn parse_node_ids_json(raw: &str) -> Vec<Uuid> {
+    serde_json::from_str::<Vec<Uuid>>(raw).unwrap_or_default()
+}
+
 fn parse_outbound_row(row: &sqlx::sqlite::SqliteRow) -> Result<OutboundRecord, DbError> {
     let id_str: String = row.try_get("id")?;
     let node_str: String = row.try_get("node_id")?;
+    let node_ids_raw: String = row.try_get("node_ids_json").unwrap_or_else(|_| "[]".to_owned());
     let default_i: i64 = row.try_get("is_default")?;
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
@@ -882,6 +994,7 @@ fn parse_outbound_row(row: &sqlx::sqlite::SqliteRow) -> Result<OutboundRecord, D
     Ok(OutboundRecord {
         id: parse_uuid(&id_str)?,
         node_id: parse_uuid(&node_str)?,
+        node_ids: parse_node_ids_json(&node_ids_raw),
         tag: row.try_get("tag")?,
         protocol: row.try_get("protocol")?,
         settings_json: row.try_get("settings_json")?,
@@ -926,6 +1039,7 @@ fn parse_rule_set_row(row: &sqlx::sqlite::SqliteRow) -> Result<RuleSetRecord, Db
 fn parse_routing_rule_row(row: &sqlx::sqlite::SqliteRow) -> Result<RoutingRuleRecord, DbError> {
     let id_str: String = row.try_get("id")?;
     let node_str: String = row.try_get("node_id")?;
+    let node_ids_raw: String = row.try_get("node_ids_json").unwrap_or_else(|_| "[]".to_owned());
     let prio_i: i64 = row.try_get("priority")?;
     let enabled_i: i64 = row.try_get("is_enabled")?;
     let created_str: String = row.try_get("created_at")?;
@@ -933,6 +1047,7 @@ fn parse_routing_rule_row(row: &sqlx::sqlite::SqliteRow) -> Result<RoutingRuleRe
     Ok(RoutingRuleRecord {
         id: parse_uuid(&id_str)?,
         node_id: parse_uuid(&node_str)?,
+        node_ids: parse_node_ids_json(&node_ids_raw),
         priority: i32::try_from(prio_i).unwrap_or(100),
         name: row.try_get("name")?,
         match_json: row.try_get("match_json")?,

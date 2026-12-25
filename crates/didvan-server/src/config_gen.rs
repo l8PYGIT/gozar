@@ -159,7 +159,7 @@ pub fn synthesize_zurvan_toml(
         let _ = writeln!(out, "\n[[outbounds]]");
         let _ = writeln!(out, "tag = \"{}\"", escape_toml(&ob.tag));
         let _ = writeln!(out, "type = \"{}\"", escape_toml(&ob.protocol));
-        append_json_kv(&mut out, &ob.settings_json);
+        append_json_table(&mut out, "outbounds", &ob.settings_json);
     }
 
     let default_tag = outbounds
@@ -1037,6 +1037,25 @@ pub fn json_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
 
 pub fn escape_toml(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn append_json_table(out: &mut String, prefix: &str, raw: &str) {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+        append_map_with_subtables(out, prefix, &map);
+    }
+}
+
+fn append_map_with_subtables(out: &mut String, prefix: &str, map: &serde_json::Map<String, Value>) {
+    append_map_kv(out, map);
+    for (k, v) in map {
+        if let Value::Object(child) = v
+            && !child.is_empty()
+        {
+            let nested = format!("{prefix}.{k}");
+            let _ = writeln!(out, "[{nested}]");
+            append_map_with_subtables(out, &nested, child);
+        }
+    }
 }
 
 fn append_json_kv(out: &mut String, raw: &str) {

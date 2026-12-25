@@ -458,6 +458,7 @@ export interface UpsertInboundRequest {
 export interface OutboundRecord {
   id: string;
   node_id: string;
+  node_ids?: string[];
   tag: string;
   protocol: string;
   settings_json: string;
@@ -471,6 +472,7 @@ export interface UpsertOutboundRequest {
   protocol: string;
   settings_json: string;
   is_default: boolean;
+  node_ids?: string[];
 }
 
 export interface CertificateView {
@@ -496,12 +498,22 @@ export interface RuleSetRecord {
 export interface RoutingRuleRecord {
   id: string;
   node_id: string;
+  node_ids?: string[];
   priority: number;
   name: string;
   match_json: string;
   outbound_tag: string;
   is_enabled: boolean;
   created_at: string;
+}
+
+export interface UpsertRoutingRuleRequest {
+  priority: number;
+  name: string;
+  match_json: string;
+  outbound_tag: string;
+  is_enabled: boolean;
+  node_ids?: string[];
 }
 
 export interface DnsServerEntry {
@@ -610,6 +622,8 @@ export const proxyApi = {
   listOutbounds: () => apiFetch<OutboundRecord[]>("/outbounds"),
   createOutbound: (req: UpsertOutboundRequest) =>
     apiFetch<OutboundRecord>("/outbounds", { method: "POST", body: JSON.stringify(req) }),
+  updateOutbound: (id: string, req: UpsertOutboundRequest) =>
+    apiFetch<OutboundRecord>(`/outbounds/${id}`, { method: "PUT", body: JSON.stringify(req) }),
   deleteOutbound: (id: string) => apiFetch<void>(`/outbounds/${id}`, { method: "DELETE" }),
 
   listCertificates: () => apiFetch<CertificateView[]>("/certificates"),
@@ -633,13 +647,10 @@ export const proxyApi = {
   deleteRuleSet: (id: string) => apiFetch<void>(`/rule-sets/${id}`, { method: "DELETE" }),
 
   listRoutingRules: () => apiFetch<RoutingRuleRecord[]>("/routing-rules"),
-  createRoutingRule: (req: {
-    priority: number;
-    name: string;
-    match_json: string;
-    outbound_tag: string;
-    is_enabled: boolean;
-  }) => apiFetch<RoutingRuleRecord>("/routing-rules", { method: "POST", body: JSON.stringify(req) }),
+  createRoutingRule: (req: UpsertRoutingRuleRequest) =>
+    apiFetch<RoutingRuleRecord>("/routing-rules", { method: "POST", body: JSON.stringify(req) }),
+  updateRoutingRule: (id: string, req: UpsertRoutingRuleRequest) =>
+    apiFetch<RoutingRuleRecord>(`/routing-rules/${id}`, { method: "PUT", body: JSON.stringify(req) }),
   deleteRoutingRule: (id: string) => apiFetch<void>(`/routing-rules/${id}`, { method: "DELETE" }),
 
   getDns: () => apiFetch<SplitDnsConfig>("/dns"),
@@ -937,7 +948,14 @@ export const opsApi = {
   probeNode: (id: string) => apiFetch<NodeProbeResult>(`/nodes/${id}/probe`, { method: "POST" }),
   probeAllNodes: () => apiFetch<NodeProbeResult[]>("/nodes/probe", { method: "POST" }),
 
-  traceRoute: (req: { domain?: string | null; ip?: string | null; protocol?: string | null }) =>
+  traceRoute: (req: {
+    domain?: string | null;
+    ip?: string | null;
+    protocol?: string | null;
+    node_id?: string | null;
+    inbound?: string | null;
+    port?: number | null;
+  }) =>
     apiFetch<RouteTraceResponse>("/diagnostics/route-trace", {
       method: "POST",
       body: JSON.stringify(req),

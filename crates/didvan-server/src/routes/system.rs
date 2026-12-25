@@ -872,6 +872,10 @@ pub async fn restore_backup(
                     .get("is_default")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                node_ids: item
+                    .get("node_ids")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
             };
             if state.db.create_outbound(node_id, &upsert).await.is_ok() {
                 restored_outbounds += 1;
@@ -906,6 +910,10 @@ pub async fn restore_backup(
                     .get("is_enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
+                node_ids: item
+                    .get("node_ids")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
             };
             if state.db.create_routing_rule(node_id, &upsert).await.is_ok() {
                 restored_rules += 1;

@@ -23,7 +23,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Users,
-  Waypoints,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -81,7 +80,6 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: SlidersHorizontal,
     children: [
       { path: "/zurvan", labelKey: "nav.zurvan", icon: Cpu },
-      { path: "/outbounds", labelKey: "nav.outbounds", icon: Waypoints },
       { path: "/routing", labelKey: "nav.routing", icon: Route },
       { path: "/config", labelKey: "nav.config", icon: FileCode2 },
     ],

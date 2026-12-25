@@ -1340,6 +1340,110 @@ pub async fn agent_traffic_report(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn match_rule_reason(
+    rule: &didvan_shared::RoutingRuleRecord,
+    domain: &str,
+    ip: &str,
+    proto: &str,
+    inbound: &str,
+    port: Option<u16>,
+) -> Option<String> {
+    let m: Value = serde_json::from_str(&rule.match_json).unwrap_or(Value::Null);
+    let inbound_list: Vec<&str> = m
+        .get("inbound")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !inbound_list.is_empty() && !inbound.is_empty() && !inbound_list.contains(&inbound) {
+        return None;
+    }
+    let has_criteria = ["domain", "domain_suffix", "domain_keyword", "ip_cidr", "protocol", "port", "rule_set"]
+        .iter()
+        .any(|key| m.get(*key).and_then(Value::as_array).is_some_and(|arr| !arr.is_empty()));
+    if !has_criteria {
+        return (!inbound_list.is_empty() && !inbound.is_empty() && inbound_list.contains(&inbound))
+            .then(|| format!("Matched inbound scope '{inbound}'"));
+    }
+    if !domain.is_empty()
+        && m.get("domain")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(|d| domain == d.to_ascii_lowercase()))
+    {
+        return Some(format!("Matched exact domain '{domain}'"));
+    }
+    if !domain.is_empty()
+        && m.get("domain_suffix").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().filter_map(Value::as_str).any(|s| {
+                let norm = s.to_ascii_lowercase();
+                domain == norm.trim_start_matches('.') || domain.ends_with(&norm)
+            })
+        })
+    {
+        return Some(format!("Matched domain_suffix rule for '{domain}'"));
+    }
+    if !domain.is_empty()
+        && m.get("domain_keyword").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|k| !k.is_empty() && domain.contains(&k.to_ascii_lowercase()))
+        })
+    {
+        return Some(format!("Matched domain_keyword rule for '{domain}'"));
+    }
+    if !ip.is_empty()
+        && m.get("ip_cidr").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().filter_map(Value::as_str).any(|c| {
+                let prefix = c.split('/').next().unwrap_or("");
+                !prefix.is_empty() && ip.starts_with(prefix.trim_end_matches('0').trim_end_matches('.'))
+            })
+        })
+    {
+        return Some(format!("Matched ip_cidr rule for '{ip}'"));
+    }
+    if let Some(target_port) = port
+        && m.get("port").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().any(|p| {
+                p.as_u64() == Some(u64::from(target_port))
+                    || p.as_str().and_then(|s| s.parse::<u16>().ok()) == Some(target_port)
+            })
+        })
+    {
+        return Some(format!("Matched destination port {target_port}"));
+    }
+    if !proto.is_empty()
+        && m.get("protocol").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().filter_map(Value::as_str).any(|p| p.eq_ignore_ascii_case(proto))
+        })
+    {
+        return Some(format!("Matched sniffed protocol '{proto}'"));
+    }
+    if !domain.is_empty()
+        && let Some(matched_tag) = m
+            .get("rule_set")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().filter_map(Value::as_str).find(|tag| {
+                    let t = tag.to_ascii_lowercase();
+                    let is_ir = std::path::Path::new(domain)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("ir"));
+                    (t.contains("ir") && is_ir)
+                        || (t.contains("openai")
+                            && (domain.contains("openai.com")
+                                || domain.contains("chatgpt.com")
+                                || domain.contains("claude.ai")))
+                        || (t.contains("ads")
+                            && (domain.contains("doubleclick")
+                                || domain.contains("adservice")
+                                || domain.contains("ads.")))
+                })
+            })
+    {
+        return Some(format!("Matched rule_set '{matched_tag}' for '{domain}'"));
+    }
+    None
+}
+
 pub async fn trace_route(
     State(state): State<AppState>,
     _auth: AuthContext,
@@ -1349,55 +1453,27 @@ pub async fn trace_route(
     let outbounds = state.db.list_outbounds().await?;
     let default_tag = outbounds
         .iter()
-        .find(|o| o.is_default)
+        .find(|o| {
+            o.is_default && req.node_id.is_none_or(|nid| o.node_ids.is_empty() || o.node_ids.contains(&nid))
+        })
+        .or_else(|| outbounds.iter().find(|o| o.is_default))
         .map_or_else(|| "direct".to_owned(), |o| o.tag.clone());
 
     let domain = req.domain.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let ip = req.ip.as_deref().unwrap_or("").trim();
     let proto = req.protocol.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    let inbound = req.inbound.as_deref().unwrap_or("").trim();
 
     for rule in rules.into_iter().filter(|r| r.is_enabled) {
-        let m: Value = serde_json::from_str(&rule.match_json).unwrap_or(Value::Null);
-        if !domain.is_empty()
-            && let Some(suffixes) = m.get("domain_suffix").and_then(Value::as_array)
-            && suffixes
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|s| domain.ends_with(&s.to_ascii_lowercase()))
-        {
-            return Ok(Json(RouteTraceResponse {
-                matched_rule_name: Some(rule.name),
-                matched_priority: Some(rule.priority),
-                outbound_tag: rule.outbound_tag,
-                reason: format!("Matched domain_suffix rule for '{domain}'"),
-            }));
+        if req.node_id.is_some_and(|nid| !rule.node_ids.is_empty() && !rule.node_ids.contains(&nid)) {
+            continue;
         }
-        if !ip.is_empty()
-            && let Some(cidrs) = m.get("ip_cidr").and_then(Value::as_array)
-            && cidrs.iter().filter_map(Value::as_str).any(|c| {
-                let prefix = c.split('/').next().unwrap_or("");
-                !prefix.is_empty() && ip.starts_with(prefix.trim_end_matches('0').trim_end_matches('.'))
-            })
-        {
+        if let Some(reason) = match_rule_reason(&rule, &domain, ip, &proto, inbound, req.port) {
             return Ok(Json(RouteTraceResponse {
                 matched_rule_name: Some(rule.name),
                 matched_priority: Some(rule.priority),
                 outbound_tag: rule.outbound_tag,
-                reason: format!("Matched ip_cidr rule for '{ip}'"),
-            }));
-        }
-        if !proto.is_empty()
-            && let Some(protos) = m.get("protocol").and_then(Value::as_array)
-            && protos
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|p| p.eq_ignore_ascii_case(&proto))
-        {
-            return Ok(Json(RouteTraceResponse {
-                matched_rule_name: Some(rule.name),
-                matched_priority: Some(rule.priority),
-                outbound_tag: rule.outbound_tag,
-                reason: format!("Matched sniffed protocol '{proto}'"),
+                reason,
             }));
         }
     }

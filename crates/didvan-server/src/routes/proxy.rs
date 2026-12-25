@@ -558,9 +558,31 @@ pub async fn create_outbound(
     if req.tag.trim().is_empty() {
         return Err(ApiError::BadRequest("outbound tag is required".to_owned()));
     }
+    serde_json::from_str::<serde_json::Value>(&req.settings_json)
+        .map_err(|_| ApiError::BadRequest("settings_json must be valid JSON".to_owned()))?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_outbound(node_id, &req).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+pub async fn update_outbound(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertOutboundRequest>,
+) -> Result<Json<OutboundRecord>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
+    if req.tag.trim().is_empty() {
+        return Err(ApiError::BadRequest("outbound tag is required".to_owned()));
+    }
+    serde_json::from_str::<serde_json::Value>(&req.settings_json)
+        .map_err(|_| ApiError::BadRequest("settings_json must be valid JSON".to_owned()))?;
+    let updated = state
+        .db
+        .update_outbound(id, &req)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("outbound not found".to_owned()))?;
+    Ok(Json(updated))
 }
 
 pub async fn delete_outbound(
@@ -732,9 +754,31 @@ pub async fn create_routing_rule(
     if req.name.trim().is_empty() || req.outbound_tag.trim().is_empty() {
         return Err(ApiError::BadRequest("name and outbound_tag are required".to_owned()));
     }
+    serde_json::from_str::<serde_json::Value>(&req.match_json)
+        .map_err(|_| ApiError::BadRequest("match_json must be valid JSON".to_owned()))?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_routing_rule(node_id, &req).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+pub async fn update_routing_rule(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertRoutingRuleRequest>,
+) -> Result<Json<RoutingRuleRecord>, ApiError> {
+    auth.require_role(AdminRole::Admin)?;
+    if req.name.trim().is_empty() || req.outbound_tag.trim().is_empty() {
+        return Err(ApiError::BadRequest("name and outbound_tag are required".to_owned()));
+    }
+    serde_json::from_str::<serde_json::Value>(&req.match_json)
+        .map_err(|_| ApiError::BadRequest("match_json must be valid JSON".to_owned()))?;
+    let updated = state
+        .db
+        .update_routing_rule(id, &req)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("routing rule not found".to_owned()))?;
+    Ok(Json(updated))
 }
 
 pub async fn delete_routing_rule(

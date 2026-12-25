@@ -113,6 +113,7 @@ pub(crate) async fn node_inbounds(
     Ok(inbounds)
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn policy(
     state: &AppState,
     node: Uuid,
@@ -129,8 +130,10 @@ pub async fn policy(
     }
     let allocations = state.db.allocations(node).await?;
     let rates = state.db.rates().await?;
-    let outbounds = state.db.list_outbounds().await?;
-    let rules = state.db.list_routing_rules().await?;
+    let mut outbounds = state.db.list_outbounds().await?;
+    outbounds.retain(|ob| ob.node_ids.is_empty() || ob.node_ids.contains(&node));
+    let mut rules = state.db.list_routing_rules().await?;
+    rules.retain(|rl| rl.node_ids.is_empty() || rl.node_ids.contains(&node));
     let rule_sets = state.db.list_rule_sets().await?;
     let mut users = state.db.list_users().await?;
     users.retain(|u| allocations.contains_key(&u.id));

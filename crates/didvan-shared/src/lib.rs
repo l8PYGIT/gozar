@@ -493,6 +493,8 @@ pub struct InboundPreviewResponse {
 pub struct OutboundRecord {
     pub id: Uuid,
     pub node_id: Uuid,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
     pub tag: String,
     pub protocol: String,
     pub settings_json: String,
@@ -508,6 +510,8 @@ pub struct UpsertOutboundRequest {
     pub protocol: String,
     pub settings_json: String,
     pub is_default: bool,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -559,6 +563,8 @@ pub struct CreateRuleSetRequest {
 pub struct RoutingRuleRecord {
     pub id: Uuid,
     pub node_id: Uuid,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
     pub priority: i32,
     pub name: String,
     pub match_json: String,
@@ -575,6 +581,8 @@ pub struct UpsertRoutingRuleRequest {
     pub match_json: String,
     pub outbound_tag: String,
     pub is_enabled: bool,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1027,6 +1035,12 @@ pub struct RouteTraceRequest {
     pub domain: Option<String>,
     pub ip: Option<String>,
     pub protocol: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<Uuid>,
+    #[serde(default)]
+    pub inbound: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -2232,3 +2232,170 @@ async fn public_portal_sub_settings_hwid_and_failed_login_alert_cooldown()
     assert_eq!(login_alerts, 1);
     Ok(())
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn routing_outbound_node_scopes_updates_trace_and_nested_toml()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    let (app, _state) = test_app_with_state().await;
+    let (cookie, login) = admin_session(&app).await?;
+    let csrf = login.csrf_token.as_str();
+
+    let node_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::POST,
+        "nodes",
+        json!({
+            "name": "de-edge-01",
+            "address": "198.51.100.10",
+            "api_port": 9090,
+            "tags": ["eu"]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let edge_node_id = node_json["id"].as_str().ok_or("missing node id")?.to_owned();
+
+    let ob_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::POST,
+        "outbounds",
+        json!({
+            "tag": "de-vless-exit",
+            "protocol": "vless",
+            "settings_json": json!({
+                "server": "198.51.100.20",
+                "server_port": 443,
+                "uuid": "7c1b3e9a-2d4f-4a6b-9c8e-1f2a3b4c5d6e",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "www.cloudflare.com",
+                    "reality": {
+                        "enabled": true,
+                        "public_key": "pub-key-sample",
+                        "short_id": "a1b2c3d4"
+                    }
+                }
+            }).to_string(),
+            "is_default": false,
+            "node_ids": [edge_node_id]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let ob_id = ob_json["id"].as_str().ok_or("missing ob id")?.to_owned();
+    assert_eq!(ob_json["node_ids"], json!([edge_node_id]));
+
+    let ob_updated = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::PUT,
+        &format!("outbounds/{ob_id}"),
+        json!({
+            "tag": "de-vless-exit",
+            "protocol": "vless",
+            "settings_json": ob_json["settings_json"],
+            "is_default": false,
+            "node_ids": []
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(ob_updated["node_ids"], json!([]));
+
+    let rule_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::POST,
+        "routing-rules",
+        json!({
+            "priority": 10,
+            "name": "Scoped AI Rule",
+            "match_json": json!({
+                "inbound": ["vless-reality-443"],
+                "domain": ["chatgpt.com"]
+            }).to_string(),
+            "outbound_tag": "de-vless-exit",
+            "is_enabled": true,
+            "node_ids": [edge_node_id]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let rule_id = rule_json["id"].as_str().ok_or("missing rule id")?.to_owned();
+
+    let hit_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::POST,
+        "diagnostics/route-trace",
+        json!({
+            "domain": "chatgpt.com",
+            "node_id": edge_node_id,
+            "inbound": "vless-reality-443"
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(hit_json["outbound_tag"], "de-vless-exit");
+    assert_eq!(hit_json["matched_priority"], 10);
+
+    let miss_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::POST,
+        "diagnostics/route-trace",
+        json!({
+            "domain": "chatgpt.com",
+            "node_id": edge_node_id,
+            "inbound": "other-inbound"
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(miss_json["outbound_tag"], "direct");
+
+    let rule_updated = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::PUT,
+        &format!("routing-rules/{rule_id}"),
+        json!({
+            "priority": 25,
+            "name": "Scoped AI Rule Updated",
+            "match_json": rule_json["match_json"],
+            "outbound_tag": "de-vless-exit",
+            "is_enabled": true,
+            "node_ids": []
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(rule_updated["priority"], 25);
+
+    let synth_json = authed_json(
+        &app,
+        &cookie,
+        csrf,
+        Method::GET,
+        "config/synthesize",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let toml_text = synth_json["config_toml"].as_str().unwrap_or_default();
+    assert!(toml_text.contains("[outbounds.tls]"));
+    assert!(toml_text.contains("[outbounds.tls.reality]"));
+    assert!(toml_text.contains("public_key = \"pub-key-sample\""));
+    Ok(())
+}
