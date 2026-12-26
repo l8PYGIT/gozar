@@ -1,6 +1,6 @@
 # موج ۱ — هم‌ترازی پروتکل‌ها (`Xray v26.12` / `Mihomo v1.19`)، موتور هوشمند سابسکریپشن و اکسپوز قابلیت‌های آماده `thehole` (`v0.4.0`)
 
-این موج تماماً در مخزن `gozar` (بدون نیاز به ریلیز جدید `thehole`) اجرا می‌شود و بیشترین جهش را در **دور زدن فیلترینگ ایران، کیفیت کانفیگ‌های خروجی، بهره‌برداری از Cloudflare و استفاده از قابلیت‌های پنهان هسته** ایجاد می‌کند.
+کارهای باقی‌ماندهٔ این موج برای مخزن `gozar` برنامه‌ریزی شده‌اند. [تنظیم مستقل دو نود Split-IP](../split-ip-fa.md) در ساخت محلی جداگانه آزمایش شده و به ارتقای هماهنگ پنل، عامل‌ها و هستهٔ `thehole` نیاز دارد.
 
 ---
 
@@ -34,7 +34,7 @@
 2. **تنظیمات کامل Mux XUDP روی Host:**
    - افزودن `mux_xudp_concurrency` (مثلاً `8` یا `16`) و `mux_xudp_proxy_udp443` (`reject` | `allow` | `skip`) به پروفایل Host (`didvan-db/src/hosts.rs` + مهاجرت DB) و اعمال در خروجی `xray` و `singbox`.
 3. **پارامترهای XHTTP/2 و uTLS جدید (`v26.11.9` – `v26.12.22`):**
-   - افزودن `h2_params`، `x_padding_bytes`، `x_padding_obfs_mode` در تنظیمات XHTTP (در `extra` و `xhttpSettings`).
+   - افزودن `h2_params` و `x_padding_obfs_mode` باز است. در ساخت محلی `xPaddingBytes` و پنج گزینهٔ `xmux` برای هر سمت به JSON، لینک VLESS و TOML منتقل می‌شوند. ورودی‌های قدیمی پدینگ با نام `x_padding_bytes` نیز پشتیبانی می‌شوند.
    - افزودن پارامتر `cs=` (Cipher Suites) در لینک‌ها با presetهای آماده.
    - به‌روزرسانی لیست presetهای uTLS (افزودن پروفایل‌های به‌روز Chromium / Chrome 155+، Firefox، Safari، `randomized`).
 4. **ECH کامل سمت کلاینت و Hysteria 2 در Xray JSON:**
@@ -56,7 +56,7 @@
    - اجازه وارد کردن رنج CIDR (مثل `104.16.0.0/24` یا IPv6 prefix) در کنار IP/دامنه در `addresses` و چند SNI در `sni`.
    - انتخاب/توسعه هوشمند (Deterministic per-user یا Random per-fetch با محدودیت تعداد خروجی) تا بدون ساخت ۵۰ Host تکراری، هر کاربر IP تمیز و SNI متنوع بگیرد.
 2. **استفاده از Disabled Host به عنوان Downlink در XHTTP Split-IP:**
-   - در حالت Split-IP (آپلود روی CDN/Worker و دانلود روی IP مستقیم یا سرور دوم)، هاست دانلود نباید به عنوان پروفایل مستقل در سابسکریپشن کاربر منتشر شود؛ اجازه انتخاب Host غیرفعال (یا تگ‌شده به عنوان `download_only`) در `download_settings`.
+   - اکنون نود دانلود بخشی از همان پروفایل است و به‌تنهایی منتشر نمی‌شود. کار باقی‌مانده امکان ارجاع مستقیم از `download_settings` به رکورد Host غیرفعال یا دارای برچسب `download_only` است.
 3. **Client-Side Relay / Proxy Chain از UI:**
    - افزودن فیلد اختیاری `dialer_host_id` (یا `relay_tag`) به پروفایل Host:
      - در خروجی `xray`: تنظیم `streamSettings.sockopt.dialerProxy`.

@@ -195,6 +195,7 @@ function HostEditorDialog({
   const ib = inbounds.find((i) => i.id === host.inbound_id);
   const reality = isRealityInbound(ib);
   const split = isSplitInbound(ib);
+  const xhttpMode = split && !["stream-up", "packet-up"].includes(p.xhttp_mode ?? "") ? "" : p.xhttp_mode ?? "";
   const worker = isWorkerInbound(ib);
   const transport = parseTransportType(ib);
   const [addresses, setAddresses] = useState(p.addresses.join(", "));
@@ -264,7 +265,7 @@ function HostEditorDialog({
     }
     const rawConc = p.mux_concurrency;
     const muxConc =
-      p.mux_enabled && typeof rawConc === "number" && rawConc >= 1 && rawConc <= 128
+      !split && p.mux_enabled && typeof rawConc === "number" && rawConc >= 1 && rawConc <= 128
         ? Math.floor(rawConc)
         : null;
     save({
@@ -279,12 +280,12 @@ function HostEditorDialog({
         download_port: split ? (p.download_port ?? null) : null,
         sni: splitValues(sni),
         http_hosts: splitValues(headers),
-        security: reality ? "" : p.security,
-        allow_insecure: reality ? false : Boolean(p.allow_insecure),
-        xhttp_mode: p.xhttp_mode ?? "",
+        security: reality || split ? "" : p.security,
+        allow_insecure: reality || split ? false : Boolean(p.allow_insecure),
+        xhttp_mode: xhttpMode,
         extra: (p.extra ?? "").trim(),
         random_user_agent: Boolean(p.random_user_agent),
-        mux_enabled: Boolean(p.mux_enabled),
+        mux_enabled: !split && Boolean(p.mux_enabled),
         mux_concurrency: muxConc,
         fragment_packets: (p.fragment_packets ?? "").trim(),
         fragment_length: (p.fragment_length ?? "").trim(),
@@ -608,8 +609,8 @@ function HostEditorDialog({
                         {fa ? "امنیت (Security)" : "Security Mode"}
                       </span>
                       <AppSelect
-                        disabled={reality}
-                        value={reality ? "inherit" : p.security || "inherit"}
+                        disabled={reality || split}
+                        value={reality || split ? "inherit" : p.security || "inherit"}
                         options={[
                           { value: "inherit", label: inherited },
                           { value: "tls", label: "TLS" },
@@ -689,14 +690,14 @@ function HostEditorDialog({
                         XHTTP Mode
                       </span>
                       <AppSelect
-                        value={p.xhttp_mode || "inherit"}
+                        value={xhttpMode || "inherit"}
                         options={[
                           { value: "inherit", label: inherited },
                           { value: "auto", label: "Auto" },
                           { value: "packet-up", label: "Packet Up" },
                           { value: "stream-up", label: "Stream Up" },
                           { value: "stream-one", label: "Stream One" },
-                        ]}
+                        ].filter((o) => !split || ["inherit", "stream-up", "packet-up"].includes(o.value))}
                         onValueChange={(v) =>
                           patch({ xhttp_mode: v === "inherit" ? "" : v })
                         }
@@ -741,8 +742,8 @@ function HostEditorDialog({
                       <span>{fa ? "اجازه گواهی نامعتبر (Allow Insecure)" : "Allow Insecure TLS"}</span>
                       <Switch
                         size="sm"
-                        disabled={reality}
-                        checked={Boolean(p.allow_insecure) && !reality}
+                        disabled={reality || split}
+                        checked={Boolean(p.allow_insecure) && !reality && !split}
                         onCheckedChange={(v) => patch({ allow_insecure: v })}
                       />
                     </label>
@@ -773,14 +774,17 @@ function HostEditorDialog({
                           {fa ? "تلفیق اتصال (Mux / Multiplex)" : "Connection Multiplexing (Mux)"}
                         </div>
                         <div className="text-[11px] text-[#FDFDFD]/60 mt-0.5">
-                          {fa
+                          {split
+                            ? fa ? "تنظیمات XMUX هر مسیر را در اینباند ویرایش کنید." : "Configure XMUX for each direction in Inbounds."
+                            : fa
                             ? "در Xray JSON، Sing-Box (بدون flow) و پارامتر xmux برای XHTTP اعمال می‌شود."
                             : "Applied in Xray JSON, Sing-Box (when no flow), and XHTTP xmux extra."}
                         </div>
                       </div>
                       <Switch
                         size="sm"
-                        checked={Boolean(p.mux_enabled)}
+                        disabled={split}
+                        checked={!split && Boolean(p.mux_enabled)}
                         onCheckedChange={(v) =>
                           patch({
                             mux_enabled: v,
@@ -789,7 +793,7 @@ function HostEditorDialog({
                         }
                       />
                     </div>
-                    {p.mux_enabled && (
+                    {!split && p.mux_enabled && (
                       <label className="block max-w-44 space-y-1">
                         <span className="text-[11px] text-[#FDFDFD]/80">
                           {fa ? "هم‌زمانی Mux (۱ تا ۱۲۸)" : "Mux Concurrency (1–128)"}

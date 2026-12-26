@@ -37,15 +37,22 @@ Gozar auto-detects the client from `User-Agent` or accepts an explicit `?format=
 
 | Format | Trigger (`?format=` or `User-Agent`) | Output |
 | :--- | :--- | :--- |
+| **Raw URI List** | `raw` | Newline-separated share URIs |
 | **Base64 URI List** | `base64` *(default)* | Standard Base64-encoded newline list of Share URIs (v2rayN, v2rayNG, Hiddify, Streisand, Shadowrocket) |
 | **Clash / Mihomo** | `clash` (`clash`, `mihomo`) | Full YAML with `proxies`, TLS/REALITY/WS/gRPC options, `proxy-groups`, and `rules` |
 | **sing-box 1.12+** | `singbox` (`sing-box`, `sfa`, `sfi`) | Complete JSON `outbounds` (`tls`, `utls`, `reality`, `transport`, `selector`, `direct`) and `route` |
 | **thehole Native** | `zurvan` (`zurvan`) | Valid `thehole` client TOML with `[[outbounds]]`, `[outbounds.tls]`, `[outbounds.tls.reality]`, `[outbounds.obfs]`, `[outbounds.transport]`, `selector`, and local `mixed` inbound |
-| **Xray Split-IP / Overrides** | `xray` | Xray JSON profile when Split-IP (`download_settings`) or per-host Mux/Fragment overrides are active |
+| **Xray JSON** | `xray` | VLESS profiles with Split-IP, explicit XHTTP XMUX or padding, or Mux/Fragment overrides |
 
 All subscription responses include standard client metadata headers:
 - `Subscription-Userinfo: upload=0; download=<used>; total=<limit>; expire=<unix_ts>`
 - `Profile-Update-Interval: 12`
+
+### Split-IP exports in the development build
+
+One entry describes both legs. Xray JSON places upload options in `streamSettings.xhttpSettings` and the download transport under `downloadSettings.xhttpSettings` inside it. Raw and Base64 VLESS links require an importer that preserves `extra.downloadSettings`. Native TOML uses `outbounds.transport.download_settings`. Check each leg's `xmux` and padding after import. Generic Mux is a separate option and should stay off for split routes.
+
+Clash and sing-box omit split routes. A confirmed split-only subscription returns HTTP 406 for those formats. If an unconfirmed pair leaves no usable route, the subscription is temporarily unavailable (HTTP 503). See [delivery and failure handling](split-ip.md#delivery-and-failure-handling).
 
 ---
 

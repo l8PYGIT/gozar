@@ -1,4 +1,5 @@
-FROM ghcr.io/theholecore/thehole:79f24206b9eab7f3aa9ed5c8f18727c221c451b6 AS core
+ARG CORE_IMAGE=ghcr.io/theholecore/thehole:640d4ef1cddaad73920edfaf047219c28458c349
+FROM ${CORE_IMAGE} AS core
 FROM node:24-bookworm-slim AS frontend
 WORKDIR /app/web
 RUN npm install -g pnpm@10.34.10

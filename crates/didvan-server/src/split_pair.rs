@@ -1,3 +1,7 @@
+mod validation;
+
+pub(crate) use validation::{valid_tuning, validate_split};
+
 use didvan_shared::InboundRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,6 +63,12 @@ pub(crate) fn select(ib: &InboundRecord, node: Uuid, default: bool) -> bool {
     pair(ib).map_or(default, |p| p.contains(node))
 }
 
+pub(crate) fn download_port(tr: &Value) -> Option<u16> {
+    tr["download_settings"]["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+}
+
 pub(crate) fn materialize(
     state: &AppState,
     ib: &mut InboundRecord,
@@ -74,8 +84,9 @@ pub(crate) fn materialize(
         .map_err(didvan_db::DbError::from)?;
     let incoming = node == spec.download;
     let role = if incoming { "download" } else { "upload" };
+    let mut tls: Value = serde_json::from_str(&ib.tls_json).map_err(|_| invalid())?;
+    let download_tls = tls.as_object_mut().ok_or_else(invalid)?.remove("download");
     if incoming {
-        let tls: Value = serde_json::from_str(&ib.tls_json).map_err(|_| invalid())?;
         let name = parse_csv_or_array(&tls, "server_names", "server_name")
             .into_iter()
             .next()
@@ -93,12 +104,25 @@ pub(crate) fn materialize(
                     .ok_or_else(invalid)?
             );
         }
+        if let Some(other) = download_tls {
+            tls = other;
+        }
+        if let Some(port) = download_port(&tr) {
+            ib.port = port;
+        }
+        if let Some(path) = tr["download_settings"].get("path").cloned()
+            && path != tr["path"]
+        {
+            tr["owner"]["path"] = tr["path"].clone();
+            tr["path"] = path;
+        }
         if !matches!(ib.listen.as_str(), "0.0.0.0" | "::") {
             json_str(&tr["download_settings"], "server")
                 .ok_or_else(invalid)?
                 .clone_into(&mut ib.listen);
         }
     }
+    ib.tls_json = tls.to_string();
     tr["type"] = json!("xhttp-pair");
     tr["role"] = json!(role);
     tr["token"] = json!(token);

@@ -1,3 +1,11 @@
+## Unreleased paired XHTTP changes
+
+Local debug builds passed the [Split-IP matrix](docs/split-ip.md#isolated-verification) with shared, independent and mixed identities. This does not qualify a release package or establish network availability. No minimum released version has been assigned.
+
+1. Save the working configuration securely. Stage matching panel, agent and core builds on a test pair. Confirm existing shared profiles before enabling independent settings.
+2. Check both policy acknowledgements, the user grant on A, client imports, transfer integrity and exactly one quota debit. Reconnect after restarting B. Repeat with packaged binaries and real client devices.
+3. Before downgrading, restore a compatible shared profile on the newer build. Verify both nodes and refresh subscriptions. Preserve the current ledger. Test the downgrade on the staged pair first.
+
 ## Release v0.3.0
 
 - Bundled Monaco code editor offline with `worker-src 'self' blob:` CSP, wired subscription portal branding/HWID fields, and removed the dead `/cores` UI route.

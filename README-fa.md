@@ -53,6 +53,7 @@
 - [معماری](#معماری)
 - [قابلیت‌های کلیدی](#قابلیت‌های-کلیدی)
 - [شروع سریع](#شروع-سریع)
+- [Split-IP در ساخت توسعه](#split-ip-در-ساخت-توسعه)
 - [سازگاری با هسته](#سازگاری-با-هسته)
 - [ساخت و راستی‌آزمایی](#ساخت-و-راستی‌آزمایی)
 - [مستندات و نقشه راه](#مستندات-و-نقشه-راه)
@@ -153,6 +154,10 @@ docker compose up -d
 
 ---
 
+## Split-IP در ساخت توسعه
+
+در حالت دو نود، پورت، مسیر، Host، هویت TLS یا REALITY، پدینگ و XMUX هر سمت جدا تنظیم می‌شوند. [راهنمای فارسی](docs/split-ip-fa.md) و [نمونه‌ها و آزمون محلی](docs/split-ip.md) را ببینید. این تغییرات هنوز منتشر نشده‌اند و به ارتقای هماهنگ پنل، عامل‌ها و هسته‌ها نیاز دارند. جدول زیر مربوط به نسخه‌های قبلی است.
+
 ## سازگاری با هسته
 
 | نسخه Gozar | شاخه | هسته سازگار `thehole` | توضیحات |
@@ -191,7 +196,7 @@ bash packaging/package-release.sh
 | [docs/roadmap/README.md](docs/roadmap/README.md) | نقشه راه کامل مهندسی (موج‌های ۰ تا ۳: هاردنینگ، Xray v26/SRR/QC، ناوگان/Smart IP Limit و ارتقای `thehole`) |
 | [RUSTOPS.md](RUSTOPS.md) | ساخت ایمیج، شبکه خصوصی و استقرار RustOps |
 | [RELEASE.md](RELEASE.md) | راه‌اندازی managed ledger، بازیابی و محدودیت‌های تست |
-| [docs/split-ip.md](docs/split-ip.md) | راهنمای Split-IP با XHTTP، TLS و REALITY |
+| [راهنمای فارسی](docs/split-ip-fa.md) و [نمونه‌های JSON](docs/split-ip.md) | راهنمای Split-IP با XHTTP، TLS و REALITY |
 | [worker/README.md](worker/README.md) | راهنمای Cloudflare Worker over WSS |
 | [docs/api-reference.md](docs/api-reference.md) | مستندات REST و Provisioning API |
 | [docs/configuration-env.md](docs/configuration-env.md) | مرجع متغیرهای محیطی سرور و ایجنت |

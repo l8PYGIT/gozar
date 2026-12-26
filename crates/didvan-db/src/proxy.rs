@@ -145,20 +145,16 @@ impl Database {
     }
 
     pub async fn has_port_conflict(&self, port: u16, exclude_id: Option<Uuid>) -> Result<bool, DbError> {
-        let row = if let Some(ex) = exclude_id {
-            sqlx::query("SELECT COUNT(*) as cnt FROM inbounds WHERE port = ?1 AND is_enabled = 1 AND id != ?2")
-                .bind(i64::from(port))
-                .bind(ex.to_string())
-                .fetch_one(self.pool())
-                .await?
-        } else {
-            sqlx::query("SELECT COUNT(*) as cnt FROM inbounds WHERE port = ?1 AND is_enabled = 1")
-                .bind(i64::from(port))
-                .fetch_one(self.pool())
-                .await?
-        };
-        let cnt: i64 = row.try_get("cnt")?;
-        Ok(cnt > 0)
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM inbounds WHERE is_enabled = 1 AND (?2 IS NULL OR id != ?2) \
+             AND (port = ?1 OR CASE WHEN json_valid(transport_json) THEN \
+             json_type(transport_json, '$.node_pair') = 'object' AND \
+             json_extract(transport_json, '$.download_settings.port') = ?1 ELSE 0 END))",
+        )
+        .bind(i64::from(port))
+        .bind(exclude_id.map(|id| id.to_string()))
+        .fetch_one(self.pool())
+        .await?)
     }
 
     pub async fn create_inbound(
@@ -1075,4 +1071,29 @@ fn parse_sub_row(row: &sqlx::sqlite::SqliteRow) -> Result<SubscriptionProfile, D
         sub_token: row.try_get("sub_token")?,
         created_at: parse_dt(&created_str)?,
     })
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn split_download_port_is_reserved_while_enabled() -> Result<(), DbError> {
+        let db = Database::connect("sqlite::memory:").await?;
+        let node = db.ensure_local_node().await?;
+        let mut req = UpsertInboundRequest {
+            tag: "paired".to_owned(),
+            transport_json: r#"{"type":"xhttp","node_pair":{},"download_settings":{"port":8443}}"#
+                .to_owned(),
+            ..Default::default()
+        };
+        let ib = db.create_inbound(node, &req).await?;
+        assert!(db.has_port_conflict(443, None).await?);
+        assert!(db.has_port_conflict(8443, None).await?);
+        assert!(!db.has_port_conflict(8443, Some(ib.id)).await?);
+        req.is_enabled = false;
+        db.update_inbound(ib.id, &req).await?;
+        assert!(!db.has_port_conflict(8443, None).await?);
+        Ok(())
+    }
 }

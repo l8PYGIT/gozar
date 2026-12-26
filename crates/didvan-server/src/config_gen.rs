@@ -919,6 +919,9 @@ fn write_transport_section(out: &mut String, tr: &Value) {
                     "server = {}\nserver_port = {}",
                     peer["server"], peer["port"]
                 );
+                if let Some(path) = peer.get("path") {
+                    let _ = writeln!(out, "path = {path}");
+                }
                 let _ = writeln!(
                     out,
                     "[inbounds.transport.peer.tls]\nenabled = true\nserver_name = {}\nalpn = [\"h2\"]",
@@ -947,12 +950,7 @@ fn write_transport_section(out: &mut String, tr: &Value) {
             if let Some(max_post) = tr.get("sc_max_each_post_bytes").and_then(Value::as_u64) {
                 let _ = writeln!(out, "sc_max_each_post_bytes = {max_post}");
             }
-            if let Some(xmux) = tr.get("xmux").and_then(Value::as_object)
-                && !xmux.is_empty()
-            {
-                let _ = writeln!(out, "[inbounds.transport.xmux]");
-                append_map_kv(out, xmux);
-            }
+            crate::share_uri::write_xhttp_tuning(out, "inbounds.transport", tr);
         }
         "mkcp" | "kcp" => {
             let _ = writeln!(out, "[inbounds.transport]");
@@ -1091,5 +1089,28 @@ fn append_map_kv(out: &mut String, map: &serde_json::Map<String, Value>) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::write_transport_section;
+    use serde_json::json;
+
+    #[test]
+    fn shared_split_listener_normalizes_client_tuning() {
+        let mut text = String::new();
+        write_transport_section(
+            &mut text,
+            &json!({
+                "type":"xhttp","path":"/upload","mode":"stream-up",
+                "xmux":{"maxConnections":1,"cMaxReuseTimes":"32-64"},
+                "xPaddingBytes":"150-900","download_settings":{"server":"192.0.2.2"}
+            }),
+        );
+        assert!(text.contains("x_padding_bytes = \"150-900\""));
+        assert!(text.contains("max_connections = 1"));
+        assert!(text.contains("c_max_reuse_times = \"32-64\""));
+        assert!(!text.contains("192.0.2.2"));
     }
 }

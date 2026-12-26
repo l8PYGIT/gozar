@@ -166,6 +166,11 @@ pub(super) async fn validate_catalog(state:&AppState,catalog:&Catalog)->Result<(
             || crate::split_pair::pair(ib).is_some_and(|pair|pair.upload!=id)) {
             return Err(ApiError::BadRequest("Unknown or conflicting host node".into()));
         }
+        if crate::share_uri::is_split(&ib.transport_json) && !valid_split_profile(&host.profile) {
+            return Err(ApiError::BadRequest(
+                "Split-IP requires secure XHTTP, stream-up or packet-up and valid XMUX settings without generic mux".into(),
+            ));
+        }
         if !valid(&host.profile) {
             return Err(ApiError::BadRequest("Invalid host settings".into()));
         }
@@ -314,6 +319,30 @@ fn format_remark(template: &str, ib: &InboundRecord, tr: &Value, sub: &Subscript
         .replace("{STATUS}", status)
 }
 
+fn valid_split_profile(p: &Profile) -> bool {
+    let extra = object(&p.extra);
+    !p.mux_enabled
+        && !p.allow_insecure
+        && p.security != "none"
+        && matches!(p.xhttp_mode.as_str(), "" | "stream-up" | "packet-up")
+        && p.alpn.first().is_none_or(|first| first == "h2")
+        && crate::split_pair::valid_tuning(&extra)
+        && extra.get("downloadSettings").is_none()
+        && extra.get("download_settings").is_none()
+}
+
+fn merge_xhttp_options(tr: &mut Value, extra: &Value) {
+    if let Some(fields) = extra.as_object() {
+        for (key, value) in fields {
+            match key.as_str() {
+                "xmux" => tr["xmux"] = value.clone(),
+                "xPaddingBytes" | "x_padding_bytes" => tr["xPaddingBytes"] = value.clone(),
+                _ => tr["extra"][key] = value.clone(),
+            }
+        }
+    }
+}
+
 fn apply_with_address(
     ib: &InboundRecord,
     p: &Profile,
@@ -373,7 +402,11 @@ fn apply_with_address(
         && let Ok(extra_val) = serde_json::from_str::<Value>(p.extra.trim())
         && extra_val.is_object()
     {
-        tr["extra"] = extra_val;
+        if tr["type"] == "xhttp" {
+            merge_xhttp_options(&mut tr, &extra_val);
+        } else {
+            tr["extra"] = extra_val;
+        }
     }
     if p.use_sni_as_host {
         let sni = crate::config_gen::parse_csv_or_array(&tls, "server_names", "server_name");
@@ -709,4 +742,49 @@ pub async fn preview(
         published,
         excluded,
     }))
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use crate::share_uri::tests::base_inbound;
+
+    #[test]
+    fn split_host_tuning_overrides_upload_only_and_preserves_download() {
+        let mut ib = base_inbound("vless", 443);
+        ib.transport_json = json!({
+            "type":"xhttp","mode":"stream-up","path":"/upload","xPaddingBytes":"150-900",
+            "xmux":{"maxConnections":1},"extra":{"noGRPCHeader":true},
+            "download_settings":{"server":"192.0.2.2","path":"/download","port":8443,
+                "xmux":{"maxConcurrency":"4-8"},"xPaddingBytes":"200-300"}
+        })
+        .to_string();
+        let sub = SubscriptionProfile {
+            id: Uuid::new_v4(),
+            username: "demo".into(),
+            email: None,
+            status: "active".into(),
+            traffic_limit_bytes: 0,
+            traffic_used_bytes: 0,
+            expire_at: None,
+            ip_limit: 0,
+            sub_token: String::new(),
+            created_at: Utc::now(),
+        };
+        let profile = Profile {
+            extra: json!({"xmux":{"maxConcurrency":"2-5"},"xPaddingBytes":"120-600"}).to_string(),
+            download_port: Some(9443),
+            ..Profile::default()
+        };
+        let item = apply_with_address(&ib, &profile, &sub, "active", 0, "192.0.2.1");
+        let tr = object(&item.transport_json);
+        assert_eq!(tr["xPaddingBytes"], "120-600");
+        assert_eq!(tr["xmux"], json!({"maxConcurrency":"2-5"}));
+        assert_eq!(tr["extra"]["noGRPCHeader"], true);
+        let dl = &tr["download_settings"];
+        assert_eq!(dl["port"], 9443);
+        assert_eq!(dl["xmux"]["maxConcurrency"], "4-8");
+        assert_eq!(dl["path"], "/download");
+        assert_eq!(dl["xPaddingBytes"], "200-300");
+    }
 }

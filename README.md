@@ -51,6 +51,7 @@
 - [Architecture](#architecture)
 - [Key Features](#key-features)
 - [Quick Start](#quick-start)
+- [Split-IP in the development build](#split-ip-in-the-development-build)
 - [Paired Core Compatibility](#paired-core-compatibility)
 - [Build and Verify](#build-and-verify)
 - [Documentation &amp; Roadmap](#documentation--roadmap)
@@ -143,6 +144,10 @@ docker compose up -d
 See [RUSTOPS.md](RUSTOPS.md) for the complete container stack, persistent volume, reverse-proxy, and remote edge deployment guide.
 
 ---
+
+## Split-IP in the development build
+
+Two managed nodes can use independent ports, paths, hosts, TLS or REALITY identities, XMUX and padding. See the [setup and local checks](docs/split-ip.md) or [Persian guide](docs/split-ip-fa.md). Upgrade Gozar, both agents and both cores together. These additions are unreleased and outside the version table below.
 
 ## Paired Core Compatibility
 

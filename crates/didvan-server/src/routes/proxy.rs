@@ -113,89 +113,6 @@ fn validate_worker(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result
     Ok(())
 }
 
-fn validate_split(req: &UpsertInboundRequest, tr: &serde_json::Value) -> Result<(), ApiError> {
-    use crate::config_gen::{json_str, parse_csv_or_array};
-    use std::net::IpAddr;
-    let invalid = || {
-        ApiError::BadRequest("Split-IP requires VLESS XHTTP, two distinct IPs on one wildcard listener, TLS or REALITY and a supported SNI".into())
-    };
-    let tls: serde_json::Value = serde_json::from_str(&req.tls_json).map_err(|_| invalid())?;
-    let settings: serde_json::Value =
-        serde_json::from_str(&req.settings_json).map_err(|_| invalid())?;
-    let dl = &tr["download_settings"];
-    let up: IpAddr = req
-        .share_host_override
-        .as_deref()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(invalid)?;
-    let down: IpAddr = json_str(dl, "server")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(invalid)?;
-    let names = parse_csv_or_array(&tls, "server_names", "server_name");
-    let name = json_str(dl, "server_name")
-        .or_else(|| names.first().map(String::as_str))
-        .ok_or_else(invalid)?;
-    if tls["security"] == "tls" {
-        if ["certificate_path", "key_path"]
-            .iter()
-            .any(|key| json_str(&tls, key).is_none_or(|v| v.trim().is_empty()))
-        {
-            return Err(ApiError::BadRequest(
-                "Split-IP TLS requires explicit certificate and private key paths".into(),
-            ));
-        }
-        let alpn = parse_csv_or_array(&tls, "alpn", "alpn");
-        if !alpn.is_empty() && alpn[0] != "h2" {
-            return Err(ApiError::BadRequest(
-                "Split-IP TLS requires h2 first in ALPN".into(),
-            ));
-        }
-    }
-    if req.protocol != "vless"
-        || req.share_address_strategy != "custom"
-        || tr["type"] != "xhttp"
-        || !matches!(tr["mode"].as_str(), Some("stream-up" | "packet-up"))
-        || !matches!(tls["security"].as_str(), Some("tls" | "reality"))
-        || !settings.is_object()
-        || names.is_empty()
-        || names
-            .iter()
-            .any(|v| !crate::sync::valid_dns_name(v) || v.parse::<IpAddr>().is_ok())
-        || dl
-            .get("server_name")
-            .is_some_and(|v| !v.is_string() || v == "")
-        || !crate::sync::valid_dns_name(name)
-        || name.parse::<IpAddr>().is_ok()
-        || (tls["security"] == "reality" && !names.iter().any(|v| v == name))
-        || up == down
-        || up.is_ipv4() != down.is_ipv4()
-        || [up, down]
-            .iter()
-            .any(|ip| ip.is_unspecified() || ip.is_multicast())
-        || !(req.listen == if up.is_ipv4() { "0.0.0.0" } else { "::" }
-            || (tr.get("node_pair").is_some() && req.listen.parse::<IpAddr>() == Ok(up)))
-        || !dl.as_object().is_some_and(|o| {
-            o.keys()
-                .all(|k| matches!(k.as_str(), "server" | "server_name"))
-        })
-        || json_str(&settings, "flow").is_some_and(|v| v != "none")
-        || json_str(&settings, "encryption").is_some_and(|v| v != "none")
-        || json_str(&settings, "decryption").is_some_and(|v| v != "none")
-        || !json_str(tr, "path").is_some_and(|v| {
-            v.starts_with('/')
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
-        })
-        || json_str(tr, "host").is_some_and(|v| !crate::sync::valid_dns_name(v))
-        || tr
-            .get("sc_max_each_post_bytes")
-            .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=4_194_304).contains(&n)))
-    {
-        return Err(invalid());
-    }
-    crate::sync::validate_managed(&req.protocol, &req.tls_json)
-}
-
 pub(super) async fn validate_managed_inbound(
     state: &AppState,
     req: &UpsertInboundRequest,
@@ -213,7 +130,7 @@ pub(super) async fn validate_managed_inbound(
         ));
     }
     if tr.get("download_settings").is_some() {
-        validate_split(req, &tr)?;
+        crate::split_pair::validate_split(req, &tr)?;
     }
     if tr["type"]
         .as_str()
@@ -249,6 +166,29 @@ async fn authorize_placement(
     Ok(())
 }
 
+async fn check_listener_ports(
+    state: &AppState,
+    req: &UpsertInboundRequest,
+    exclude: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if !req.is_enabled {
+        return Ok(());
+    }
+    let download = serde_json::from_str::<serde_json::Value>(&req.transport_json)
+        .ok()
+        .filter(|tr| tr.get("node_pair").is_some())
+        .and_then(|tr| crate::split_pair::download_port(&tr))
+        .filter(|port| *port != req.port);
+    for port in std::iter::once(req.port).chain(download) {
+        if state.db.has_port_conflict(port, exclude).await? {
+            return Err(ApiError::Conflict(format!(
+                "port {port} is already assigned to an enabled inbound"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub async fn create_inbound(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -260,12 +200,7 @@ pub async fn create_inbound(
     if req.tag.trim().is_empty() || req.port == 0 {
         return Err(ApiError::BadRequest("tag and non-zero port are required".to_owned()));
     }
-    if req.is_enabled && state.db.has_port_conflict(req.port, None).await? {
-        return Err(ApiError::Conflict(format!(
-            "port {} is already assigned to an enabled inbound",
-            req.port
-        )));
-    }
+    check_listener_ports(&state, &req, None).await?;
     ensure_inbound_tls_files(&mut req).await?;
     let node_id = state.db.ensure_local_node().await?;
     let created = state.db.create_inbound(node_id, &req).await?;
@@ -299,12 +234,7 @@ pub async fn update_inbound(
         }
     }
     validate_managed_inbound(&state, &req).await?;
-    if req.is_enabled && state.db.has_port_conflict(req.port, Some(id)).await? {
-        return Err(ApiError::Conflict(format!(
-            "port {} is already assigned to another enabled inbound",
-            req.port
-        )));
-    }
+    check_listener_ports(&state, &req, Some(id)).await?;
     ensure_inbound_tls_files(&mut req).await?;
     let updated = state.db.update_inbound(id, &req).await?;
     if !updated {

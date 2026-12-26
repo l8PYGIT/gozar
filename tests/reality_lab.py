@@ -68,12 +68,15 @@ def run(
         def handle(self):
             try:
                 self.request.settimeout(8)
-                with ctx.wrap_socket(self.request, server_side=True) as sock:
+                with self.server.context.wrap_socket(
+                    self.request, server_side=True
+                ) as sock:
                     sock.recv(16384)
             except OSError:
                 pass
 
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 18443), TestTLS)
+    server.context = ctx
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -82,13 +85,17 @@ def run(
             return True
 
     wait_for(lambda: listening(18443))
-    keys = dict(
-        x.split(":", 1)
-        for x in subprocess.check_output([core, "keygen", "x25519"], text=True)
-        .replace(" ", "")
-        .splitlines()
-        if ":" in x
-    )
+
+    def generate_keys():
+        return dict(
+            x.split(":", 1)
+            for x in subprocess.check_output([core, "keygen", "x25519"], text=True)
+            .replace(" ", "")
+            .splitlines()
+            if ":" in x
+        )
+
+    keys = generate_keys()
     tls = {
         "security": "reality",
         "enabled": True,
@@ -155,10 +162,10 @@ def run(
         {"server_names": []},
     ]:
         call("/inbounds", dict(inbound, tls_json=json.dumps({**tls, **wrong})), 400)
-    split_tls = split and os.getenv("GOZAR_SPLIT_TLS")
-    if split_tls:
-        Path("leaf.ext").write_text(
-            "authorityKeyIdentifier=keyid:always\nbasicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
+
+    def issue_certificate(prefix, name):
+        Path(f"{prefix}.ext").write_text(
+            f"authorityKeyIdentifier=keyid:always\nbasicConstraints=CA:FALSE\nsubjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth\n"
         )
         subprocess.run(
             [
@@ -169,11 +176,11 @@ def run(
                 "rsa:2048",
                 "-nodes",
                 "-subj",
-                "/CN=localhost",
+                f"/CN={name}",
                 "-keyout",
-                "leaf.key",
+                f"{prefix}.key",
                 "-out",
-                "leaf.csr",
+                f"{prefix}.csr",
             ],
             check=True,
             stderr=subprocess.DEVNULL,
@@ -184,7 +191,7 @@ def run(
                 "x509",
                 "-req",
                 "-in",
-                "leaf.csr",
+                f"{prefix}.csr",
                 "-CA",
                 "lab.crt",
                 "-CAkey",
@@ -193,20 +200,24 @@ def run(
                 "-days",
                 "2",
                 "-extfile",
-                "leaf.ext",
+                f"{prefix}.ext",
                 "-out",
-                "leaf.crt",
+                f"{prefix}.crt",
             ],
             check=True,
         )
-        tls = dict(
-            security="tls",
-            enabled=True,
-            server_name="localhost",
-            alpn=["h2"],
-            certificate_path=str(Path("leaf.crt").resolve()),
-            key_path=str(Path("leaf.key").resolve()),
-        )
+        return {
+            "security": "tls",
+            "enabled": True,
+            "server_name": name,
+            "alpn": ["h2"],
+            "certificate_path": str(Path(f"{prefix}.crt").resolve()),
+            "key_path": str(Path(f"{prefix}.key").resolve()),
+        }
+
+    split_tls = split and os.getenv("GOZAR_SPLIT_TLS")
+    if split_tls:
+        tls = issue_certificate("leaf", "localhost")
         for wrong in (
             {"certificate_path": ""},
             {"allow_insecure": True},
@@ -216,6 +227,58 @@ def run(
             call("/inbounds", dict(inbound, tls_json=json.dumps({**tls, **wrong})), 400)
     paired = split and os.getenv("GOZAR_SPLIT_NODES") == "1"
     remote = paired and os.getenv("GOZAR_SPLIT_REMOTE") == "1"
+    independent = os.getenv("GOZAR_SPLIT_INDEPENDENT")
+    dl_port = 19445 if independent else 19443
+    dl_name = "down.test" if independent else "localhost"
+    dl_path = "/download" if independent else "/lab"
+    dl_tls = bool(split_tls) != (independent == "mixed")
+    if independent:
+        assert remote
+        download_cert = issue_certificate("down", dl_name)
+        if dl_tls:
+            tls["download"] = download_cert
+        else:
+            down_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            down_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            down_ctx.load_cert_chain("down.crt", "down.key")
+            down_ctx.set_alpn_protocols(["h2", "http/1.1"])
+            other = socketserver.ThreadingTCPServer(("127.0.0.1", 18444), TestTLS)
+            other.context = down_ctx
+            other.daemon_threads = True
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            down_keys = generate_keys()
+            tls["download"] = {
+                "security": "reality",
+                "enabled": True,
+                "dest": "127.0.0.1:18444",
+                "server_names": [dl_name],
+                "short_ids": ["ddccbbaa"],
+                "private_key": down_keys["x25519_private"],
+                "fingerprint": "chrome",
+            }
+        transport.update(
+            host="up-host.test",
+            xPaddingBytes="150-900",
+            xmux={
+                "maxConnections": 1,
+                "cMaxReuseTimes": "64-128",
+                "hMaxRequestTimes": "600-900",
+                "hMaxReusableSecs": "1200-2400",
+            },
+        )
+        transport["download_settings"].update(
+            port=dl_port,
+            server_name=dl_name,
+            host="down-host.test",
+            path=dl_path,
+            xPaddingBytes="160-810",
+            xmux={
+                "maxConcurrency": "4-8",
+                "cMaxReuseTimes": "32-64",
+                "hMaxRequestTimes": "400-700",
+                "hMaxReusableSecs": "900-1800",
+            },
+        )
     owner_api = "http://127.0.0.1:9090"
     if paired:
         import uuid
@@ -223,29 +286,29 @@ def run(
         owner = next(n["id"] for n in call("/nodes") if n["is_local"])
         node = call(
             "/nodes",
-            dict(
-                name="downlink",
-                address="192.0.2.2",
-                api_port=9090,
-                tags=[],
-                country_code="ZZ",
-                lat=0,
-                lon=0,
-            ),
+            {
+                "name": "downlink",
+                "address": "192.0.2.2",
+                "api_port": 9090,
+                "tags": [],
+                "country_code": "ZZ",
+                "lat": 0,
+                "lon": 0,
+            },
             201,
         )
         if remote:
             owner = call(
                 "/nodes",
-                dict(
-                    name="uplink",
-                    address="192.0.2.1",
-                    api_port=9090,
-                    tags=[],
-                    country_code="ZZ",
-                    lat=0,
-                    lon=0,
-                ),
+                {
+                    "name": "uplink",
+                    "address": "192.0.2.1",
+                    "api_port": 9090,
+                    "tags": [],
+                    "country_code": "ZZ",
+                    "lat": 0,
+                    "lon": 0,
+                },
                 201,
             )["id"]
         peer = node["id"]
@@ -267,7 +330,27 @@ def run(
         inbound.update(
             listen=upload, transport_json=json.dumps(dict(transport, node_pair=pair))
         )
+    if independent:
+        for bad in (
+            {"allow_insecure": True},
+            {"security": "none"},
+            {"public_key": "mismatched"},
+        ):
+            invalid = dict(tls, download={**tls["download"], **bad})
+            call("/inbounds", dict(inbound, tls_json=json.dumps(invalid)), 400)
     ib = call("/inbounds", dict(inbound, tls_json=json.dumps(tls)), 201)
+    if independent:
+        call(
+            "/inbounds",
+            dict(
+                inbound,
+                port=dl_port,
+                tag="conflict",
+                transport_json="{}",
+                tls_json="{}",
+            ),
+            409,
+        )
     publish(ib, address=inbound["share_host_override"])
     bot = call(
         "/system/api-keys", {"name": "orders-test", "scope": "provisioning"}, 201
@@ -325,7 +408,7 @@ def run(
                 requests.get(sub, params={"format": "raw"}, timeout=3).status_code
                 == 503
             )
-            owner_api, token, up_core, up_agent = start_edge(owner, "uplink", 29090)
+            owner_api, token, up_core, _up_agent = start_edge(owner, "uplink", 29090)
         wait_for(lambda: requests.get(sub, params={"format": "raw"}, timeout=2).ok, 30)
         import tomllib
 
@@ -333,6 +416,28 @@ def run(
         route = next(ib for ib in downstream["inbounds"] if ib["tag"] == "reality")
         assert route["users"] == [] and route["transport"]["type"] == "xhttp-pair"
         assert route["transport"]["role"] == "download"
+        if independent:
+            uplink = Path("uplink.toml").read_text()
+            downlink = Path("downlink.toml").read_text()
+            assert keys["x25519_private"] not in downlink
+            assert route["listen_port"] == dl_port
+            assert route["transport"]["path"] == dl_path
+            assert route["transport"]["peer"]["path"] == "/lab"
+            assert route["transport"]["peer"]["server_port"] == 19443
+            assert route["tls"]["server_name"] == dl_name
+            if dl_tls:
+                assert route["tls"]["certificate_path"].endswith("/down.crt")
+                assert "down.key" not in uplink
+            else:
+                assert down_keys["x25519_private"] not in uplink + listing.text
+                assert route["tls"]["reality"]["handshake_port"] == 18444
+                assert route["tls"]["reality"]["short_ids"] == ["ddccbbaa"]
+            if not split_tls:
+                owner_tls = route["transport"]["peer"]["tls"]["reality"]
+                assert owner_tls["public_key"] == keys["x25519_public"]
+            print(
+                "PASS independent node identities, listener ports and forwarding paths"
+            )
         pair_token = route["transport"]["token"]
         assert len(pair_token) == 64 and pair_token not in listing.text
         assignments = requests.get(
@@ -349,6 +454,8 @@ def run(
     def profile(fmt):
         result = requests.get(sub, params={"format": fmt}, timeout=3)
         assert result.ok and keys["x25519_private"] not in result.text
+        if independent and not dl_tls:
+            assert down_keys["x25519_private"] not in result.text
         if paired:
             assert pair_token not in result.text
         if not split_tls:
@@ -468,8 +575,28 @@ def run(
         stream = doc["outbounds"][0]["streamSettings"]
         assert extra["downloadSettings"] == stream["xhttpSettings"]["downloadSettings"]
         assert extra["downloadSettings"]["address"] == download
-        if split_tls:
+        if independent:
+            down = extra["downloadSettings"]
+            assert (
+                down["port"] == dl_port
+                and down["security"] == tls["download"]["security"]
+            )
+            for got in (stream["xhttpSettings"], extra):
+                assert got["xmux"] == transport["xmux"]
+                assert got["xPaddingBytes"] == "150-900"
+            for field in ("path", "host", "xmux", "xPaddingBytes"):
+                assert (
+                    down["xhttpSettings"][field]
+                    == transport["download_settings"][field]
+                )
+            assert down[down["security"] + "Settings"]["serverName"] == dl_name
+            if not dl_tls:
+                assert down_keys["x25519_public"] in json.dumps(down)
+                assert down["realitySettings"]["shortId"] == "ddccbbaa"
+        if split_tls or dl_tls:
             for endpoint in [stream, extra["downloadSettings"]]:
+                if endpoint["security"] != "tls":
+                    continue
                 endpoint["tlsSettings"]["certificates"] = [
                     {
                         "usage": "verify",
@@ -482,24 +609,46 @@ def run(
 
         native = profile("zurvan")
         outbound = tomllib.loads(native)["outbounds"][0]
-        assert outbound["transport"].get("host") == "localhost"
-        assert outbound["transport"]["download_settings"]["host"] == "localhost"
+        up_settings = outbound["transport"]
+        down_settings = up_settings["download_settings"]
+        assert up_settings["host"] == ("up-host.test" if independent else "localhost")
+        assert down_settings["host"] == (
+            "down-host.test" if independent else "localhost"
+        )
+        if independent:
+            assert (
+                down_settings["path"] == dl_path
+                and down_settings["server_port"] == dl_port
+            )
+            assert down_settings["tls"]["server_name"] == dl_name
+            assert up_settings["x_padding_bytes"] == "150-900"
+            assert down_settings["x_padding_bytes"] == "160-810"
+            assert up_settings["xmux"]["c_max_reuse_times"] == "64-128"
+            assert down_settings["xmux"]["max_concurrency"] == "4-8"
+            print("PASS independent RAW, Xray and native settings")
         assert uri.hostname == upload
         Path("native.toml").write_text(native)
         subprocess.run([core, "check", "-c", "native.toml"], check=True)
-        if split_tls:
+        if dl_tls:
             ctx = ssl.create_default_context(cafile="lab.crt")
             ctx.set_alpn_protocols(["h2"])
-            with socket.create_connection((download, 19443), timeout=4) as raw:
-                with ctx.wrap_socket(raw, server_hostname="localhost") as peer:
-                    assert peer.selected_alpn_protocol() == "h2"
-        if paired and split_tls:
+            with (
+                socket.create_connection((download, dl_port), timeout=4) as raw,
+                ctx.wrap_socket(raw, server_hostname=dl_name) as peer,
+            ):
+                assert peer.selected_alpn_protocol() == "h2"
+        if paired and split_tls and dl_tls:
             for address, method, code in [
                 (upload, "GET", "403"),
                 (download, "POST", "405"),
                 (download, "GET", "405"),
             ]:
                 target = "[" + address + "]" if v6 else address
+                name, port, path = (
+                    (dl_name, dl_port, dl_path)
+                    if address == download
+                    else ("localhost", 19443, "/lab")
+                )
                 status = subprocess.check_output(
                     [
                         "curl",
@@ -514,7 +663,7 @@ def run(
                         "--cacert",
                         "lab.crt",
                         "--resolve",
-                        "localhost:19443:" + target,
+                        f"{name}:{port}:{target}",
                         "-X",
                         method,
                         "-H",
@@ -523,7 +672,7 @@ def run(
                         "/dev/null",
                         "-w",
                         "%{http_code}",
-                        "https://localhost:19443/lab/invalid",
+                        f"https://{name}:{port}{path}/invalid",
                     ],
                     text=True,
                 )
@@ -550,11 +699,11 @@ def run(
             .read_text()
             .split("[outbounds.transport.download_settings]\n")
         )
-        assert "server_port = 19443" in dl
+        assert f"server_port = {dl_port}" in dl
         Path("offline.toml").write_text(
             primary
             + "[outbounds.transport.download_settings]\n"
-            + dl.replace("server_port = 19443", "server_port = 19444")
+            + dl.replace(f"server_port = {dl_port}", "server_port = 19444")
         )
         for binary, profile_file in [(xray, "offline.json"), (core, "offline.toml")]:
             proc = start(
@@ -577,7 +726,7 @@ def run(
             )
             wait_for(lambda: listening(10808), 6)
 
-            def transfer(size):
+            def transfer(size, argv=argv):
                 with connect(uri.username, size, 10808) as sock:
                     table = "/proc/net/tcp6" if v6 else "/proc/net/tcp"
                     rows = Path(table).read_text().splitlines()[1:]
@@ -592,7 +741,7 @@ def run(
                     )
                     assert up in dest
                     if argv[-1] != "single.json":
-                        assert down in dest
+                        assert down[:-4] + f"{dl_port:04X}" in dest
                     sock.sendall(b"still-open")
                     assert exact(sock, 10) == b"still-open"
 
@@ -611,7 +760,23 @@ def run(
                 sum((512, 65535, 65536, 65537, 262144, 1048576)) + 8 * 65536 + 14 * 10
             )
 
-            def settled():
+            attempts = int(os.getenv("GOZAR_SPLIT_SESSIONS", "0"))
+            if attempts:
+
+                def exchange(_):
+                    with connect(uri.username, 4096, 10808):
+                        pass
+
+                started = time.monotonic()
+                with ThreadPoolExecutor(16) as pool:
+                    list(pool.map(exchange, range(attempts)))
+                elapsed = time.monotonic() - started
+                expected += 4096 * attempts
+                print(
+                    f"PASS {argv[-1]} {attempts} sessions, 16 workers, {elapsed:.2f}s"
+                )
+
+            def settled(expected=expected):
                 snap = requests.get(
                     owner_api + "/api/v1/stats/snapshot",
                     headers={"Authorization": "Bearer " + token},

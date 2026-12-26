@@ -1,3 +1,7 @@
+mod xhttp;
+
+pub(crate) use xhttp::{XMUX_FIELDS, write_xhttp_tuning};
+
 use std::fmt::Write;
 
 use base64::Engine;
@@ -200,44 +204,14 @@ pub(crate) fn normalized_uri_network(tr: &Value) -> &'static str {
     }
 }
 
-fn append_xhttp_extra(params: &mut Vec<String>, tr: &Value) {
-    let mut extra_obj = tr
-        .get("extra")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    if let Some(xmux) = tr.get("xmux").filter(|v| v.is_object()) {
-        extra_obj
-            .entry("xmux".to_owned())
-            .or_insert_with(|| xmux.clone());
-    } else if tr
-        .get("mux")
-        .and_then(|m| m.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let conc = tr
-            .get("mux")
-            .and_then(|m| m.get("concurrency"))
-            .and_then(Value::as_u64)
-            .unwrap_or(8);
-        extra_obj
-            .entry("xmux".to_owned())
-            .or_insert_with(|| serde_json::json!({ "maxConcurrency": conc.to_string() }));
-    }
-    if let Some(frag) = tr.get("fragment").filter(|v| v.is_object()) {
-        extra_obj
-            .entry("fragment".to_owned())
-            .or_insert_with(|| frag.clone());
-    }
-    if !extra_obj.is_empty()
-        && let Ok(extra_str) = serde_json::to_string(&Value::Object(extra_obj))
-    {
-        params.push(format!("extra={}", url_encode(&extra_str)));
-    }
-}
-
-fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
+fn push_transport_params(
+    params: &mut Vec<String>,
+    tr: &Value,
+    net: &str,
+    host: &str,
+    port: u16,
+    tls: &Value,
+) {
     match net {
         "tcp-http" => {
             params.push("type=tcp".to_owned());
@@ -270,18 +244,7 @@ fn push_transport_params(params: &mut Vec<String>, tr: &Value, net: &str) {
                 params.push(format!("host={}", url_encode(h)));
             }
         }
-        "xhttp" => {
-            params.push("type=xhttp".to_owned());
-            let path = json_str(tr, "path").unwrap_or("/");
-            params.push(format!("path={}", url_encode(path)));
-            if let Some(h) = json_str(tr, "host") {
-                params.push(format!("host={}", url_encode(h)));
-            }
-            if let Some(m) = json_str(tr, "mode") {
-                params.push(format!("mode={}", url_encode(m)));
-            }
-            append_xhttp_extra(params, tr);
-        }
+        "xhttp" => xhttp::push_uri_params(params, tr, tls, port, host),
         "grpc" => {
             params.push("type=grpc".to_owned());
             let raw_svc = json_str(tr, "service_name").unwrap_or("grpc").trim_start_matches('/');
@@ -393,14 +356,21 @@ pub(crate) fn has_xray_overrides(raw: &str) -> bool {
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || tr.get("fragment").is_some_and(Value::is_object)
+            || (normalized_uri_network(&tr) == "xhttp" && xhttp::has_tuning(&tr))
     })
 }
 
-fn standard_xray_stream(host: &str, tls: &Value, tr: &Value) -> Value {
+fn client_alpn(tls: &Value, split: bool) -> Vec<String> {
+    let mut alpn = parse_csv_or_array(tls, "alpn", "alpn");
+    if split && alpn.is_empty() {
+        alpn.push("h2".to_owned());
+    }
+    alpn
+}
+
+fn xray_stream_security(net: &str, tls: &Value, sni: &str, split: bool) -> Value {
     use serde_json::json;
     let security = detect_security(tls);
-    let net = normalized_uri_network(tr);
-    let sni = first_sni(tls, host);
     let fp = json_str(tls, "fingerprint").unwrap_or("chrome");
     let xray_net = match net {
         "tcp-http" => "tcp",
@@ -420,12 +390,18 @@ fn standard_xray_stream(host: &str, tls: &Value, tr: &Value) -> Value {
                 .cloned()
                 .unwrap_or_default(),
         });
+        if let Some(spider) = json_str(tls, "spider_x") {
+            stream["realitySettings"]["spiderX"] = json!(spider);
+        }
+        if let Some(verify) = json_str(tls, "mldsa65_verify") {
+            stream["realitySettings"]["mldsa65Verify"] = json!(verify);
+        }
     } else if security == "tls" {
         let mut tls_obj = json!({
             "serverName": sni,
             "fingerprint": fp,
         });
-        let alpn = parse_csv_or_array(tls, "alpn", "alpn");
+        let alpn = client_alpn(tls, split);
         if !alpn.is_empty() {
             tls_obj["alpn"] = json!(alpn);
         }
@@ -434,6 +410,15 @@ fn standard_xray_stream(host: &str, tls: &Value, tr: &Value) -> Value {
         }
         stream["tlsSettings"] = tls_obj;
     }
+    stream
+}
+
+fn standard_xray_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
+    use serde_json::json;
+    let net = normalized_uri_network(tr);
+    let sni = first_sni(tls, host);
+    let split = net == "xhttp" && tr["download_settings"].is_object();
+    let mut stream = xray_stream_security(net, tls, &sni, split);
     match net {
         "ws" => {
             let mut ws = json!({ "path": json_str(tr, "path").unwrap_or("/") });
@@ -454,53 +439,9 @@ fn standard_xray_stream(host: &str, tls: &Value, tr: &Value) -> Value {
             });
         }
         "xhttp" => {
-            let mut xh = json!({
-                "path": json_str(tr, "path").unwrap_or("/"),
-                "host": json_str(tr, "host").unwrap_or(&sni),
-            });
-            if let Some(m) = json_str(tr, "mode") {
-                xh["mode"] = json!(m);
-            }
-            stream["xhttpSettings"] = xh;
+            stream["xhttpSettings"] = Value::Object(xhttp::xray_settings(tr, tls, port, &sni));
         }
         _ => {}
-    }
-    stream
-}
-
-fn split_stream(host: &str, port: u16, tls: &Value, tr: &Value) -> Value {
-    use serde_json::json;
-    let security = detect_security(tls);
-    let primary = first_sni(tls, host);
-    let endpoint = |sni: &str| {
-        let mut v = json!({"network":"xhttp","security":security,
-            "xhttpSettings":{"path":tr["path"],"host":json_str(tr,"host").unwrap_or(sni)}});
-        let fp = json_str(tls, "fingerprint").unwrap_or("chrome");
-        if security == "reality" {
-            v["realitySettings"] = json!({"serverName":sni,"fingerprint":fp,
-                "publicKey":reality_public_key(tls),
-                "shortId":parse_csv_or_array(tls,"short_ids","short_id").first().cloned().unwrap_or_default()});
-        } else {
-            v["tlsSettings"] = json!({"serverName":sni,"fingerprint":fp,"alpn":["h2"]});
-        }
-        v
-    };
-    let dl = &tr["download_settings"];
-    let mut down = endpoint(json_str(dl, "server_name").unwrap_or(&primary));
-    down["address"] = dl["server"].clone();
-    let dl_port = dl
-        .get("port")
-        .and_then(Value::as_u64)
-        .and_then(|v| u16::try_from(v).ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(port);
-    down["port"] = json!(dl_port);
-    let mut stream = endpoint(&primary);
-    let x = &mut stream["xhttpSettings"];
-    x["mode"] = tr["mode"].clone();
-    x["downloadSettings"] = down;
-    if let Some(size) = tr["sc_max_each_post_bytes"].as_u64() {
-        x["scMaxEachPostBytes"] = json!(size);
     }
     stream
 }
@@ -511,11 +452,7 @@ fn xray_vless_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile)
     let tls = serde_json::from_str::<Value>(&ib.tls_json).unwrap_or(Value::Null);
     let tr = serde_json::from_str::<Value>(&ib.transport_json).unwrap_or(Value::Null);
     let label = if ib.remark.trim().is_empty() { &ib.tag } else { &ib.remark };
-    let mut stream = if is_split(&ib.transport_json) {
-        split_stream(host, ib.port, &tls, &tr)
-    } else {
-        standard_xray_stream(host, &tls, &tr)
-    };
+    let mut stream = standard_xray_stream(host, ib.port, &tls, &tr);
     let encryption = json_str(&settings, "encryption").unwrap_or("none");
     let mut vless_settings = json!({
         "address": host,
@@ -537,7 +474,7 @@ fn xray_vless_profile(host: &str, ib: &InboundRecord, sub: &SubscriptionProfile)
         "settings": vless_settings,
         "streamSettings": stream,
     });
-    if tr
+    if !is_split(&ib.transport_json) && tr
         .get("mux")
         .and_then(|m| m.get("enabled"))
         .and_then(Value::as_bool)
@@ -596,49 +533,17 @@ fn build_vless_uri(
     {
         params.push(format!("flow={}", url_encode(flow)));
     }
-    if net == "xhttp" && tr["download_settings"].is_object() {
-        let stream = split_stream(host, port, tls, tr);
-        let x = &stream["xhttpSettings"];
-        params.push("type=xhttp".into());
-        for key in ["path", "host", "mode"] {
-            if let Some(value) = x[key].as_str() {
-                params.push(format!("{key}={}", url_encode(value)));
-            }
-        }
-        let mut extra = serde_json::json!({"downloadSettings":x["downloadSettings"]});
-        if let Some(size) = x.get("scMaxEachPostBytes") {
-            extra["scMaxEachPostBytes"] = size.clone();
-        }
-        if tr
-            .get("mux")
-            .and_then(|m| m.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            let conc = tr
-                .get("mux")
-                .and_then(|m| m.get("concurrency"))
-                .and_then(Value::as_u64)
-                .unwrap_or(8);
-            extra["xmux"] = serde_json::json!({ "maxConcurrency": conc.to_string() });
-        }
-        if let Some(frag) = tr.get("fragment").filter(|v| v.is_object()) {
-            extra["fragment"] = frag.clone();
-        }
-        params.push(format!("extra={}", url_encode(&extra.to_string())));
-    } else {
-        push_transport_params(&mut params, tr, net);
-        if net != "xhttp"
-            && let Some(frag) = tr.get("fragment").filter(|v| v.is_object())
-        {
-            let length = frag.get("length").and_then(Value::as_str).unwrap_or("100-200");
-            let interval = frag.get("interval").and_then(Value::as_str).unwrap_or("10-20");
-            let packets = frag.get("packets").and_then(Value::as_str).unwrap_or("tlshello");
-            params.push(format!(
-                "fragment={}",
-                url_encode(&format!("{length},{interval},{packets}"))
-            ));
-        }
+    push_transport_params(&mut params, tr, net, host, port, tls);
+    if net != "xhttp"
+        && let Some(frag) = tr.get("fragment").filter(|v| v.is_object())
+    {
+        let length = frag.get("length").and_then(Value::as_str).unwrap_or("100-200");
+        let interval = frag.get("interval").and_then(Value::as_str).unwrap_or("10-20");
+        let packets = frag.get("packets").and_then(Value::as_str).unwrap_or("tlshello");
+        params.push(format!(
+            "fragment={}",
+            url_encode(&format!("{length},{interval},{packets}"))
+        ));
     }
     format!(
         "vless://{uuid}@{authority}:{port}?{}#{encoded_label}",
@@ -723,7 +628,7 @@ fn build_trojan_uri(
     let net = normalized_uri_network(tr);
     let mut params = Vec::new();
     push_security_params(&mut params, tls, host, security);
-    push_transport_params(&mut params, tr, net);
+    push_transport_params(&mut params, tr, net, host, port, tls);
     format!(
         "trojan://{}@{authority}:{port}?{}#{encoded_label}",
         url_encode(pw),
@@ -966,6 +871,36 @@ fn build_dnst_uri(
         "dnst://{domain}/{sub_proto}/custom?{}#{encoded_label}",
         params.join("&")
     )
+}
+
+fn write_client_tls(out: &mut String, table: &str, tls: &Value, sni: &str, split: bool) {
+    use serde_json::json;
+    let security = detect_security(tls);
+    if security == "none" {
+        return;
+    }
+    let fp = json_str(tls, "fingerprint").unwrap_or("chrome");
+    let _ = writeln!(out, "[{table}.tls]");
+    let _ = writeln!(out, "enabled = true");
+    let _ = writeln!(out, "server_name = {}", json!(sni));
+    let _ = writeln!(out, "fingerprint = {}", json!(fp));
+    if security == "tls" && should_allow_insecure(tls) {
+        let _ = writeln!(out, "insecure = true");
+    }
+    let alpn = client_alpn(tls, split);
+    if !alpn.is_empty() {
+        let _ = writeln!(out, "alpn = {}", json!(alpn));
+    }
+    if security == "reality" {
+        let _ = writeln!(out, "[{table}.tls.reality]");
+        let _ = writeln!(out, "enabled = true");
+        if let Some(pbk) = reality_public_key(tls) {
+            let _ = writeln!(out, "public_key = {}", json!(pbk));
+        }
+        if let Some(sid) = parse_csv_or_array(tls, "short_ids", "short_id").first() {
+            let _ = writeln!(out, "short_id = {}", json!(sid));
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1363,9 +1298,7 @@ pub fn render_subscription<'a>(
                 let settings: Value = serde_json::from_str(&ib.settings_json).unwrap_or(Value::Null);
                 let tls: Value = serde_json::from_str(&ib.tls_json).unwrap_or(Value::Null);
                 let tr: Value = serde_json::from_str(&ib.transport_json).unwrap_or(Value::Null);
-                let security = detect_security(&tls);
                 let sni = first_sni(&tls, host);
-                let fp = json_str(&tls, "fingerprint").unwrap_or("chrome");
 
                 let base=escape_toml(display_name(ib));
                 let mut label=base.clone();
@@ -1476,35 +1409,9 @@ pub fn render_subscription<'a>(
                     }
                     _ => {}
                 }
-                if security != "none" {
-                    let _ = writeln!(toml, "[outbounds.tls]");
-                    let _ = writeln!(toml, "enabled = true");
-                    let _ = writeln!(toml, "server_name = \"{}\"", escape_toml(&sni));
-                    let _ = writeln!(toml, "fingerprint = \"{}\"", escape_toml(fp));
-                    if security == "tls" && should_allow_insecure(&tls) {
-                        let _ = writeln!(toml, "insecure = true");
-                    }
-                    let alpn = parse_csv_or_array(&tls, "alpn", "alpn");
-                    if !alpn.is_empty() {
-                        let quoted: Vec<String> = alpn
-                            .iter()
-                            .map(|a| format!("\"{}\"", escape_toml(a)))
-                            .collect();
-                        let _ = writeln!(toml, "alpn = [{}]", quoted.join(", "));
-                    }
-                    if security == "reality" {
-                        let _ = writeln!(toml, "[outbounds.tls.reality]");
-                        let _ = writeln!(toml, "enabled = true");
-                        if let Some(pbk) = reality_public_key(&tls).as_deref() {
-                            let _ = writeln!(toml, "public_key = \"{}\"", escape_toml(pbk));
-                        }
-                        let sids = parse_csv_or_array(&tls, "short_ids", "short_id");
-                        if let Some(sid) = sids.first() {
-                            let _ = writeln!(toml, "short_id = \"{}\"", escape_toml(sid));
-                        }
-                    }
-                }
                 let net = normalized_uri_network(&tr);
+                let split = net == "xhttp" && tr["download_settings"].is_object();
+                write_client_tls(&mut toml, "outbounds", &tls, &sni, split);
                 if matches!(proto, "vless" | "vmess" | "trojan") && net != "tcp" {
                     let tr_type = match net {
                         "httpupgrade" => "http-upgrade",
@@ -1516,7 +1423,6 @@ pub fn render_subscription<'a>(
                     if let Some(p) = json_str(&tr, "path") {
                         let _ = writeln!(toml, "path = \"{}\"", escape_toml(p));
                     }
-                    let split = net == "xhttp" && tr["download_settings"].is_object();
                     if let Some(h) = json_str(&tr, "host").or_else(|| split.then_some(sni.as_str()))
                     {
                         let _ = writeln!(toml, "host = \"{}\"", escape_toml(h));
@@ -1528,34 +1434,9 @@ pub fn render_subscription<'a>(
                         if let Some(size) = tr["sc_max_each_post_bytes"].as_u64() {
                             let _ = writeln!(toml, "sc_max_each_post_bytes = {size}");
                         }
-                        if let Some(server) = json_str(&tr["download_settings"], "server") {
-                            let name =
-                                json_str(&tr["download_settings"], "server_name").unwrap_or(&sni);
-                            let h = json_str(&tr, "host").unwrap_or(name);
-                            let _ = writeln!(
-                                toml,
-                                "[outbounds.transport.download_settings]\nserver = \"{}\"\nserver_port = {}\nhost = \"{}\"\n[outbounds.transport.download_settings.tls]\nenabled = true\nserver_name = \"{}\"\nalpn = [\"h2\"]",
-                                escape_toml(server),
-                                ib.port,
-                                escape_toml(h),
-                                escape_toml(name)
-                            );
-                            if security == "reality" {
-                                let key = reality_public_key(&tls).unwrap_or_default();
-                                let sid = parse_csv_or_array(&tls, "short_ids", "short_id")
-                                    .first()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let _ = writeln!(
-                                    toml,
-                                    "[outbounds.transport.download_settings.tls.reality]\nenabled = true\npublic_key = \"{}\"\nshort_id = \"{}\"",
-                                    escape_toml(&key),
-                                    escape_toml(&sid)
-                                );
-                            }
-                        }
-                    }
-                    if let Some(s) = json_str(&tr, "service_name") {
+                        write_xhttp_tuning(&mut toml, "outbounds.transport", &tr);
+                        xhttp::write_download(&mut toml, &tr, &tls, ib.port, &sni);
+                    } else if let Some(s) = json_str(&tr, "service_name") {
                         let _ = writeln!(toml, "service_name = \"{}\"", escape_toml(s));
                     }
                 }
@@ -1590,7 +1471,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::config_gen::{default_split_dns, synthesize_zurvan_toml};
 
-    fn sample_sub() -> SubscriptionProfile {
+    pub(super) fn sample_sub() -> SubscriptionProfile {
         SubscriptionProfile {
             id: Uuid::from_u128(0xc1da_6d73_a86a_45a7_88e3_fda7_4157_e50e),
             username: "alice".to_owned(),

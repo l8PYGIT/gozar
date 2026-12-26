@@ -4,9 +4,19 @@
 
 تمام موارد این سند بر اساس ممیزی مستقیم سورس کد `gozar` و `../thehole`، بررسی کامیت‌به‌کامیت آپدیت‌های upstream (`Zurvan v0.1.1+` تا `1f04cdc` و `Didvan v0.1.1+` تا `81f6ed3`) و مقایسه با نسخه‌های ۲۰۲۶ (`Xray-core v26.12.22`، `sing-box v1.15`، `Mihomo v1.19.36`، `Remnawave v3.4`، `PasarGuard v5.6`، `3X-UI v3.13`، `S-UI v1.7`، `AmneziaWG 2.0`، `TrustTunnel v1.3`، کلاینت `Happ` و محدودیت‌های Cloudflare Worker/CDN) تدوین شده‌اند.
 
-## وضعیت فعلی (Baseline)
+## وضعیت Split-IP در ۲۶ دسامبر ۲۰۲۶
 
-مواردی که همین الان در `Gozar v0.3.0` + `074152e` + `thehole` پیاده و فعال هستند (نیاز به تکرار ندارند):
+تغییرات زیر در ساخت محلی گذر و thehole آزمایش شده‌اند. انتشار آن‌ها به نسخهٔ مشخصی اختصاص نیافته است. [راهنمای فارسی](../split-ip-fa.md) و [نمونه‌ها و دستور اجرای آزمون](../split-ip.md) مبنای بازآزمایی‌اند.
+
+- [x] در حالت دو نود، آدرس، پورت، مسیر، Host، هویت TLS یا REALITY، پدینگ و XMUX هر سمت جداست. پروفایل‌های قبلی با هویت مشترک هم آزمایش شدند.
+- [x] در هر یک از ۱۲ ترکیب حالت و هویت، Xray با JSON و thehole با TOML و لینک VLESS داده را منتقل کردند. در آزمون بار جداگانه ۶۰۰۰ تبادل محلی با یک حساب در هر اجرا و ۱۶ کارگر موفق بود.
+- [ ] از بسته‌های انتشار پنل، عامل و هسته، یک جفت آزمایشی بسازید. ارتقا، بازگشت به تنظیمات مشترک، بازصدور اشتراک و تداوم حسابداری A را بررسی کنید.
+- [ ] روی دستگاه‌های واقعی، حفظ تنظیمات پس از واردکردن و به‌روزرسانی اشتراک را برای هر نسخهٔ کلاینت بسنجید. پایلوت ۱۴ روزه را به تفکیک اپراتور و ساعت اوج اجرا کنید.
+- [ ] بار چندکاربره، ظرفیت لینک A به B، زمان اولین بایت، مصرف حافظه و خطای سهمیه را در آزمون پایداری ۷۲ ساعته اندازه بگیرید. ظرفیت ۱۰۰۰ کاربر هم‌زمان هنوز تأیید نشده است.
+
+## مبنای برنامه‌ریزی موج‌ها
+
+مواردی که در `Gozar v0.3.0` + `074152e` + `thehole` پیاده و فعال هستند (نیاز به تکرار ندارند):
 - هسته Rust با بیش از ۲۰ پروتکل (`VLESS+PQ`, `XHTTP+Split-IP`, `Hysteria 1/2`, `TUIC v5`, `AnyTLS`, `Naive`, `Mieru`, `MASQUE`, `ShadowTLS`, `SS2022`, `WireGuard`, `Tailscale`, `Tor`, `DNS Tunnel`, `Meek`, `mKCP`).
 - دفتر کل ضدکرش SQLite (`THEHOLE_LEDGER`)، آفلاین‌مُد نودها، Staged Rollout و Route Probe.
 - پنل آفلاین (Monaco باندل‌شده)، Passkey/WebAuthn + TOTP، پین‌کردن IP/CIDR نود، چرخش کلید `edge:<node_id>`، هشدار با Cooldown، یادداشت کاربر، تاریخچه ترافیک و HWID، Mux/TLS Fragment روی Host، پیش‌نمایش چندفرمتی سابسکریپشن و Unified Routing/Outbounds با اسکوپ نود (`0025_routing_outbound_node_scopes.sql`).
@@ -38,9 +48,9 @@ flowchart LR
 | **P0** | Rate-Limit + کش/`ETag` روی `/sub/*` + حذف `fsync` per-fetch + رفع نشت `DashMap` | ۰ | بحرانی (مقیاس‌پذیری) | کم |
 | **P0** | باندل آفلاین `Geist`/`Geist Mono`/`Vazirmatn` + حذف ردپای هاردکد `Didvan` + آپتایم زنده پنل/هسته | ۰ | بالا (ایران/مخفی‌کاری/پایش) | کم |
 | **P0** | پچ Pure-Rust REALITY برای `fp=chrome` (`Ed25519`) + معافیت `direct`/`block` از Circuit Breaker در `thehole` | ۳ (`v0.2.1`) | بالا (پایداری کراس‌پلتفرم هسته) | بسیار کم |
-| **P1** | خروجی `streamSettings.finalmask` + `fm=` + XUDP + `h2Params`/`x_padding` + ECH کامل + Hy2 JSON + Mihomo مدرن | ۱ | بسیار بالا | متوسط |
+| **P1** | خروجی `streamSettings.finalmask` + `fm=` + XUDP + `h2Params`/`xPaddingObfsMode` + ECH کامل + Hy2 JSON + Mihomo مدرن | ۱ | بسیار بالا | متوسط |
 | **P1** | اکسپوز `no_response_fallback` (replay بسته اول) + `observatory` + `reverse` از `thehole` | ۱ | بسیار بالا (مقاومت DPI) | کم |
-| **P1** | Clean IP/CIDR Pool + SNI Pool + Disabled Host برای Split-IP + CDN-Direct / Multi-Worker | ۱ | بسیار بالا (ایران) | متوسط |
+| **P1** | Clean IP/CIDR Pool + SNI Pool + ارجاع به Host غیرفعال برای دانلود Split-IP + CDN-Direct / Multi-Worker | ۱ | بسیار بالا (ایران) | متوسط |
 | **P1** | SRR + پروفایل اطلاع‌رسانی چندفرمتی (`Sub Notice`) + هدرهای `routing` / `ping-type` / `hide-settings` + جداسازی دامنه ساب | ۱ | بالا | متوسط |
 | **P1** | داشبورد کنترل کیفیت مسیر و پروتکل (`Quality Control`: سهم Tunnel/Direct، لوکیشن، اینباندهای بدون مصرف) | ۱ | بالا (تشخیص سریع فیلترینگ) | متوسط |
 | **P1** | Smart IP Limit پایدار در SQLite (کل ناوگان + آستانه ترافیک + `Temp Ban`/`Cooldown` + `Sub Notice`) | ۲ | بسیار بالا (ضد اشتراک اکانت) | متوسط |
